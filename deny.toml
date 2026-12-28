@@ -74,6 +74,9 @@ feature-depth = 1
 # output a note when they are encountered.
 ignore = [
     #"RUSTSEC-0000-0000",
+    # curve25519-dalek 4.x compiles its faulty AVX-512 backend only with a nightly compiler
+    # (build.rs sets `cfg(nightly)`; src/backend/mod.rs requires it).
+    { id = "RUSTSEC-2026-0620", reason = "stable-only build; revisit when snow/spake2 accept >= 5.1.0" },
     #{ id = "RUSTSEC-0000-0000", reason = "you can specify a reason the advisory is ignored" },
     #"a-crate-that-is-yanked@0.1.1", # you can also ignore yanked crate versions if you wish
     #{ crate = "a-crate-that-is-yanked@0.1.1", reason = "you can specify why you are ignoring the yanked crate" },
