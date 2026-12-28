@@ -36,7 +36,8 @@ these constants from the versioning/identity crate, not repeat them (note for th
 ## 3. Rollback
 
 - Bad Release, nothing installed yet: delete the Release and the tag `v<VERSION>` on GitHub; the next push
-  that touches `VERSION` or the workflow file builds it again.
+  that touches `VERSION`, the workflow file or `scripts/build-installers.ps1` builds it again.
+- Failed build, no Release created: fix the pipeline and push; the same version is built again.
 - Bad Release, already offered to clients: do not reuse the version. Fix, raise the version (next patch)
   and release again; clients move forward to the newer Release.
 - Update-client side: it must refuse an asset whose SHA-256 differs from `SHA256SUMS.txt`.

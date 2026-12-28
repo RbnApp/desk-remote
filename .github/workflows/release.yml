@@ -1,4 +1,4 @@
-# Release pipeline: a push to main that changes VERSION builds both Windows installers with
+# Release pipeline: a push to main that changes VERSION (or this pipeline) builds both Windows installers with
 # scripts/build-installers.ps1, then creates the v<VERSION> tag and GitHub Release and uploads
 # the installers plus SHA256SUMS.txt. The update client reads those assets (see
 # docs/architecture/release.md for the fixed asset-name contract). The release notes come from the
@@ -9,7 +9,7 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: [VERSION, .github/workflows/release.yml]
+    paths: [VERSION, .github/workflows/release.yml, scripts/build-installers.ps1]
   workflow_dispatch:
 
 permissions:

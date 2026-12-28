@@ -135,8 +135,13 @@ Copy-Item $PanelBuilt.FullName $PanelOut -Force
 
 # ---- 6. Agent installer (NSIS) -------------------------------------------------------------
 Step "Agent installer (NSIS)"
-$MakeNsis = Join-Path $env:LOCALAPPDATA "tauri\NSIS\makensis.exe"
-if (-not (Test-Path $MakeNsis)) { throw "makensis not found at $MakeNsis (the Tauri build downloads it)" }
+# The Tauri build downloads NSIS into "NSIS" (older CLI) or "NSIS-<version>" (newer CLI): take the newest.
+$NsisRoot = Join-Path $env:LOCALAPPDATA "tauri"
+$MakeNsis = Get-ChildItem $NsisRoot -Directory -Filter "NSIS*" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^NSIS(-[\d.]+)?$' -and (Test-Path (Join-Path $_.FullName "makensis.exe")) } |
+    Sort-Object { if ($_.Name -match '-(\d+(\.\d+)+)$') { [version]$Matches[1] } else { [version]"0.0" } } -Descending |
+    Select-Object -First 1 | ForEach-Object { Join-Path $_.FullName "makensis.exe" }
+if (-not $MakeNsis) { throw "makensis not found under $NsisRoot (the Tauri build downloads it)" }
 $AgentOut = Join-Path $Dist "DeskRemote-Agent-Setup-$Version.exe"
 $AgentExe = Join-Path $Release "DeskRemote-Agent.exe"
 $SessionExe = Join-Path $Release "DeskRemote-Session.exe"
