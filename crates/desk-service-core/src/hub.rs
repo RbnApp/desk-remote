@@ -11,7 +11,7 @@ use desk_crypto::{DeviceIdentity, PairingManager, PAIRING_CODE_TTL};
 use desk_ipc::{
     IpcConnection, IpcMessage, PairedPeerInfo, PeerActivityKind, ServiceStart, SettingChange,
 };
-use desk_protocol::{ClipboardMessage, Message, NoticeKind, CLIPBOARD_TEXT_MAX};
+use desk_protocol::{ClipboardMessage, Message, NoticeKind, SystemAction, CLIPBOARD_TEXT_MAX};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -102,6 +102,8 @@ struct State {
     /// SYSTEM helper that captures and drives the secure desktop (UAC prompt, lock screen).
     secure: Option<HelperLink>,
     last_config: Option<Message>,
+    /// Screen a viewer asked for, replayed to a helper that (re)connects.
+    selected_screen: Option<String>,
     /// Settings > Security: remote access ends while the screen is locked (nobody at the PC).
     deny_unattended: bool,
     /// Settings > Security "Shared clipboard" is off (inverted so the default is on).
@@ -237,6 +239,8 @@ pub struct Hub {
     consent_listener: Mutex<Option<ConsentListener>>,
     /// Called when the tray asks for an update check (set by the agent's self-update).
     update_handler: Mutex<Option<UpdateHandler>>,
+    /// Raises Ctrl+Alt+Del in service mode; a field so a test never reaches Windows.
+    secure_attention: Mutex<fn() -> Option<NoticeKind>>,
     /// Saves an accepted setting (set by the host); `false` = it could not be saved or applied.
     settings_handler: Mutex<Option<SettingsHandler>>,
     transfers: TransferState,
@@ -287,6 +291,7 @@ impl Hub {
             consent_gate_enabled: consent_gate,
             consent_listener: Mutex::new(None),
             update_handler: Mutex::new(None),
+            secure_attention: Mutex::new(crate::sas::raise),
             settings_handler: Mutex::new(None),
             transfers: TransferState::default(),
             sessions: Mutex::new(HashMap::new()),
@@ -677,7 +682,11 @@ impl Hub {
                 Some(viewer) if viewer.joined => viewer.joined = false,
                 _ => return,
             }
-            (st.links(), st.joined_ids())
+            let ids = st.joined_ids();
+            if ids.is_empty() {
+                st.selected_screen = None;
+            }
+            (st.links(), ids)
         };
         tracing::info!(viewer = id, "viewer left");
         for conn in helper {
@@ -872,6 +881,13 @@ impl Hub {
             self.clipboard_from_viewer(id, message);
             return;
         }
+        if matches!(
+            msg,
+            Message::SelectMonitor { .. } | Message::SystemAction(_)
+        ) {
+            self.special_from_viewer(id, msg);
+            return;
+        }
         let (helper, allow_input) = {
             let mut st = lock(&self.state);
             match st.viewers.get(&id) {
@@ -890,6 +906,59 @@ impl Hub {
         }
         if let Some(conn) = helper {
             let _ = conn.send(&IpcMessage::Wire(msg));
+        }
+    }
+
+    /// Screen selection and system actions. An action needs control, like any input. A screen
+    /// may also be picked by a viewer who only watches, unless others watch too: switching
+    /// under someone who drives the PC would move their clicks to another screen.
+    fn special_from_viewer(&self, id: ViewerId, msg: Message) {
+        let (control, alone) = {
+            let st = lock(&self.state);
+            let Some(viewer) = st.viewers.get(&id).filter(|v| v.joined) else {
+                return;
+            };
+            let control = matches!(viewer.consent, ViewerConsent::Granted(SessionMode::Control))
+                && !self.control.view_only();
+            (control, st.joined_ids().len() == 1)
+        };
+        match msg {
+            Message::SelectMonitor { id: screen } if control || alone => {
+                let links = {
+                    let mut st = lock(&self.state);
+                    st.selected_screen = Some(screen.clone());
+                    st.links()
+                };
+                let wire = IpcMessage::Wire(Message::SelectMonitor { id: screen });
+                for conn in links {
+                    let _ = conn.send(&wire);
+                }
+            }
+            Message::SystemAction(SystemAction::SecureAttention) if control => {
+                let raise = *lock(&self.secure_attention);
+                let refused = if self.control.service_mode() {
+                    raise()
+                } else {
+                    Some(NoticeKind::SecureAttentionUnavailable)
+                };
+                tracing::info!(target: "audit", viewer = id, raised = refused.is_none(), "Ctrl+Alt+Del requested");
+                if let Some(kind) = refused {
+                    self.send_to_viewer(id, Message::Notice { kind });
+                }
+            }
+            // The user's own helper locks; a locked PC has nothing left to do.
+            Message::SystemAction(SystemAction::Lock) if control => {
+                self.send_to_helper(&IpcMessage::Wire(msg));
+            }
+            _ => {}
+        }
+    }
+
+    /// Repeats the chosen screen to a helper that just (re)joined the viewers.
+    fn replay_screen(&self, conn: &IpcConnection) {
+        let selected = lock(&self.state).selected_screen.clone();
+        if let Some(id) = selected {
+            let _ = conn.send(&IpcMessage::Wire(Message::SelectMonitor { id }));
         }
     }
 
@@ -1118,6 +1187,7 @@ impl Hub {
         let _ = conn.send(&IpcMessage::Viewers {
             device_ids: list.clone(),
         });
+        self.replay_screen(&conn);
         tracing::info!(viewers = joined, "session helper attached");
         if changed {
             tracing::info!(available = true, "desktop availability changed");
@@ -1163,6 +1233,7 @@ impl Hub {
             &msg,
             IpcMessage::Wire(
                 Message::VideoConfig { .. }
+                    | Message::Monitors { .. }
                     | Message::VideoFrame { .. }
                     | Message::CursorShape { .. }
                     | Message::CursorPos { .. }
@@ -1260,6 +1331,9 @@ impl Hub {
                     }
                 }
                 self.update_rate();
+            }
+            IpcMessage::Wire(wire @ Message::Monitors { .. }) => {
+                lock(&self.state).broadcast(&wire);
             }
             IpcMessage::Wire(wire @ (Message::CursorShape { .. } | Message::CursorPos { .. })) => {
                 // Lossy on purpose: a slow viewer skips cursor updates instead of asking for a
@@ -1361,6 +1435,7 @@ impl Hub {
         if to_secure {
             if let Some(conn) = &secure {
                 cycle(conn, false);
+                self.replay_screen(conn);
             }
         } else {
             if let Some(conn) = &secure {
@@ -1368,6 +1443,7 @@ impl Hub {
             }
             if let Some(conn) = &helper {
                 cycle(conn, false);
+                self.replay_screen(conn);
             }
         }
         // The helper that takes over may apply another limit than the current one.
@@ -1691,6 +1767,89 @@ pub(crate) mod tests {
         let to_pc = drain(helper).contains(&IpcMessage::Wire(copied("panel text")));
         let to_panel = std::iter::from_fn(|| rx.try_recv().ok()).any(|m| m == copied("pc text"));
         (to_pc, to_panel)
+    }
+
+    fn select(screen: &str) -> Message {
+        Message::SelectMonitor {
+            id: screen.to_string(),
+        }
+    }
+
+    /// The special messages a helper received, drained.
+    fn specials(conn: &IpcConnection) -> Vec<Message> {
+        drain(conn)
+            .into_iter()
+            .filter_map(|m| match m {
+                IpcMessage::Wire(
+                    wire @ (Message::SelectMonitor { .. } | Message::SystemAction(_)),
+                ) => Some(wire),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn screen_and_system_keys_follow_the_control_rules() -> DeskResult<()> {
+        let (hub, id, rx, helper) = hub_with_helper()?;
+        let lock_pc = Message::SystemAction(SystemAction::Lock);
+        let sas = Message::SystemAction(SystemAction::SecureAttention);
+        let notices = |rx: &Receiver<Message>| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|m| match m {
+                    Message::Notice { kind } => Some(kind),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        hub.forward_from_viewer(id, select("DISPLAY2"));
+        hub.forward_from_viewer(id, lock_pc.clone());
+        assert_eq!(specials(&helper), [select("DISPLAY2"), lock_pc.clone()]);
+
+        // Without the service nothing can raise Ctrl+Alt+Del: the viewer is told so.
+        hub.forward_from_viewer(id, sas.clone());
+        assert_eq!(notices(&rx), [NoticeKind::SecureAttentionUnavailable]);
+        assert!(specials(&helper).is_empty());
+
+        // In service mode the service raises it; the helper never sees it.
+        hub.control().set_service_mode(true);
+        *lock(&hub.secure_attention) = || Some(NoticeKind::SecureAttentionBlocked);
+        hub.forward_from_viewer(id, sas.clone());
+        assert_eq!(notices(&rx), [NoticeKind::SecureAttentionBlocked]);
+        *lock(&hub.secure_attention) = || None;
+        hub.forward_from_viewer(id, sas.clone());
+        assert!(notices(&rx).is_empty());
+
+        // Watch only: no action at all; a lone viewer may still pick the screen it watches.
+        hub.set_view_only(true);
+        let _ = notices(&rx);
+        hub.forward_from_viewer(id, lock_pc.clone());
+        hub.forward_from_viewer(id, sas);
+        assert!(notices(&rx).is_empty());
+        assert!(specials(&helper).is_empty());
+        hub.forward_from_viewer(id, select("DISPLAY1"));
+        assert_eq!(specials(&helper), [select("DISPLAY1")]);
+        // With a second viewer the watch-only one may no longer switch it.
+        let (other, _other_rx) = hub.register_viewer("B");
+        hub.viewer_join(other);
+        hub.forward_from_viewer(id, select("DISPLAY2"));
+        assert!(specials(&helper).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_chosen_screen_is_repeated_to_a_new_helper_until_nobody_watches() -> DeskResult<()> {
+        let (hub, id, _rx, _first) = hub_with_helper()?;
+        hub.forward_from_viewer(id, select("DISPLAY2"));
+        let (service_end, second) = pipe_pair()?;
+        hub.attach_helper(service_end);
+        assert_eq!(specials(&second), [select("DISPLAY2")]);
+
+        hub.viewer_leave(id);
+        hub.viewer_join(id);
+        let (service_end, third) = pipe_pair()?;
+        hub.attach_helper(service_end);
+        assert!(specials(&third).is_empty());
+        Ok(())
     }
 
     #[test]

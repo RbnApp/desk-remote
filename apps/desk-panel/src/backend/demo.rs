@@ -8,6 +8,7 @@ use super::{
     ViewerSession,
 };
 use desk_config::PairedPc;
+use desk_protocol::SystemAction;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -140,6 +141,7 @@ impl Backend for DemoBackend {
                         .map_or(fallback, |s| s.trim().to_string()),
                     address: None,
                     alias: None,
+                    monitor: None,
                 })
             }
             "EXPR-0000" => Err(PairError::Expired),
@@ -149,7 +151,12 @@ impl Backend for DemoBackend {
         }
     }
 
-    fn connect(&self, pc: &PairedPc, sink: EventSink) -> Result<Box<dyn ViewerSession>, PairError> {
+    fn connect(
+        &self,
+        pc: &PairedPc,
+        _resume: bool,
+        sink: EventSink,
+    ) -> Result<Box<dyn ViewerSession>, PairError> {
         let pc_id = pc.id.as_str();
         if let Some(error) = self.fail_with.lock().ok().and_then(|mut slot| slot.take()) {
             return Err(error);
@@ -255,6 +262,9 @@ impl ViewerSession for DemoSession {
             } => tracing::debug!(button, pressed, x, y, "demo: mouse button"),
             InputEvent::Wheel { dy } => tracing::debug!(dy, "demo: wheel"),
             InputEvent::Key { code, pressed } => tracing::debug!(code, pressed, "demo: key"),
+            InputEvent::Scan { scancode, pressed } => {
+                tracing::debug!(scancode, pressed, "demo: grabbed key");
+            }
         }
     }
 
@@ -263,6 +273,14 @@ impl ViewerSession for DemoSession {
     }
 
     fn set_clipboard(&self, _on: bool) {}
+
+    fn select_monitor(&self, id: &str) {
+        tracing::debug!(id, "demo: select monitor");
+    }
+
+    fn system_action(&self, action: SystemAction) {
+        tracing::debug!(?action, "demo: system action");
+    }
 
     fn set_active(&self, active: bool) {
         if active {
@@ -399,11 +417,12 @@ mod tests {
             name: id.to_string(),
             address: None,
             alias: None,
+            monitor: None,
         };
         let (sink_a, frames_a, _) = counting_sink();
         let (sink_b, frames_b, _) = counting_sink();
-        let a = backend.connect(&pc("demo-1"), sink_a).unwrap();
-        let b = backend.connect(&pc("demo-5"), sink_b).unwrap();
+        let a = backend.connect(&pc("demo-1"), false, sink_a).unwrap();
+        let b = backend.connect(&pc("demo-5"), false, sink_b).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert!(frames_a.load(Ordering::Relaxed) > 0 && frames_b.load(Ordering::Relaxed) > 0);
         assert!(a.is_open() && b.is_open(), "b must not close a");
@@ -419,7 +438,7 @@ mod tests {
         assert!(frames_b.load(Ordering::Relaxed) > b_at, "b keeps streaming");
 
         let (sink_c, frames_c, first_is_key) = counting_sink();
-        let c = backend.connect(&pc("demo-1"), sink_c).unwrap();
+        let c = backend.connect(&pc("demo-1"), false, sink_c).unwrap();
         assert!(!a.is_open(), "reconnecting demo-1 replaces only demo-1");
         assert!(b.is_open());
         std::thread::sleep(Duration::from_millis(200));

@@ -13,6 +13,7 @@ mod input_map;
 mod transport;
 
 use desk_config::PairedPc;
+use desk_protocol::{ScreenInfo, SystemAction};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -114,6 +115,11 @@ pub enum InputEvent {
         code: String,
         pressed: bool,
     },
+    /// A key taken by the system key grab, already a wire scancode.
+    Scan {
+        scancode: u32,
+        pressed: bool,
+    },
 }
 
 /// Events a live session pushes to the viewer.
@@ -134,6 +140,13 @@ pub enum SessionEvent {
     },
     /// Round-trip time from `Ping/Pong`.
     Rtt { ms: u32 },
+    /// The PC's screens and the one shown (`Message::Monitors`).
+    Monitors {
+        screens: Vec<ScreenInfo>,
+        active: String,
+    },
+    /// What the connected agent understands beyond the basics.
+    Features { system_keys: bool },
     /// Availability status of the remote desktop (`Message::Status`).
     Status { online: bool },
     /// The PC user changed what this viewer may do (`Message::Notice`); `kind` is the
@@ -173,6 +186,10 @@ pub trait ViewerSession: Send + Sync {
     fn set_active(&self, active: bool);
     /// Shares the clipboard with this PC (`true` only for the focused tab with control on).
     fn set_clipboard(&self, on: bool);
+    /// Asks the host to show another screen (`SelectMonitor`).
+    fn select_monitor(&self, id: &str);
+    /// Asks for Ctrl+Alt+Del or a lock (`SystemAction`).
+    fn system_action(&self, action: SystemAction);
     /// The link is still up.
     fn is_open(&self) -> bool;
     /// Leaves the session (`ViewerLeave`).
@@ -187,8 +204,14 @@ pub trait Backend: Send + Sync {
     fn discover(&self, paired: &[PairedPc]) -> Vec<Candidate>;
     /// Pairs with the PC at `target` (`ip[:port]` or a name) using its one-time code.
     fn pair(&self, target: &str, code: &str, name: Option<&str>) -> Result<PairedPc, PairError>;
-    /// Joins a paired PC as viewer (`ViewerJoin`) and starts streaming into `sink`.
-    fn connect(&self, pc: &PairedPc, sink: EventSink) -> Result<Box<dyn ViewerSession>, PairError>;
+    /// Joins a paired PC as viewer (`ViewerJoin`) and starts streaming into `sink`. `resume`
+    /// marks an automatic reconnect: the clipboard is not offered again unless it changed.
+    fn connect(
+        &self,
+        pc: &PairedPc,
+        resume: bool,
+        sink: EventSink,
+    ) -> Result<Box<dyn ViewerSession>, PairError>;
     #[cfg_attr(feature = "demo", allow(dead_code))]
     /// Opens an authenticated session to a paired PC for file transfer (no viewer join).
     fn open_session(&self, _pc: &PairedPc) -> Result<desk_transport::Session, PairError> {

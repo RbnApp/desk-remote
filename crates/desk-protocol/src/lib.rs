@@ -143,6 +143,18 @@ pub enum Message {
     Unpair,
     /// Shared text clipboard. Only for peers with [`Capability::Clipboard`].
     Clipboard(ClipboardMessage),
+    /// Agent -> viewer: the PC's screens and the one being shown (`active` is a
+    /// [`ScreenInfo::id`]). Sent on join and whenever either changes. Only for peers with
+    /// [`Capability::Screens`].
+    Monitors {
+        screens: Vec<ScreenInfo>,
+        active: String,
+    },
+    /// Viewer -> agent: show this screen. Only for peers with [`Capability::Screens`].
+    SelectMonitor { id: String },
+    /// Viewer -> agent: a key combination that cannot travel as key events. Only for peers
+    /// with [`Capability::SystemKeys`].
+    SystemAction(SystemAction),
     /// Sender -> receiver: opens a resumable transfer of one file or one folder (`folder`),
     /// called `name`. `bytes` is the total size and `dirs` the folder's
     /// sub-directories as `/`-separated relative paths. Answered with `FileAccept` or
@@ -169,6 +181,25 @@ pub enum Message {
     },
     /// Panel -> agent: send me the file or folder at `path`.
     FileFetch { transfer_id: String, path: String },
+}
+
+/// One screen of the remote PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenInfo {
+    /// Windows device name, stable across reconnects (`\\.\DISPLAY2`).
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+
+/// What a [`Message::SystemAction`] asks the PC to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SystemAction {
+    /// Ctrl+Alt+Del: Windows only lets the service raise it (`SendSAS`).
+    SecureAttention,
+    /// Win+L: injected key events do not lock a PC.
+    Lock,
 }
 
 /// One row of a [`Message::FileListing`].
@@ -220,6 +251,8 @@ impl Message {
     pub fn required_capability(&self) -> Option<Capability> {
         match self {
             Self::Clipboard(_) => Some(Capability::Clipboard),
+            Self::Monitors { .. } | Self::SelectMonitor { .. } => Some(Capability::Screens),
+            Self::SystemAction(_) => Some(Capability::SystemKeys),
             Self::FileBatch { .. }
             | Self::FileResume { .. }
             | Self::FileList { .. }
@@ -259,6 +292,10 @@ pub enum NoticeKind {
     ViewOnlyOn,
     /// Remote input is allowed again.
     ViewOnlyOff,
+    /// Ctrl+Alt+Del was not raised: Windows policy does not let services do it.
+    SecureAttentionBlocked,
+    /// Ctrl+Alt+Del was not raised: this PC runs without the Windows service.
+    SecureAttentionUnavailable,
 }
 
 /// Serializes one value into a frame payload.
@@ -335,8 +372,12 @@ impl std::fmt::Debug for ClipboardMessage {
 #[repr(u32)]
 pub enum Capability {
     Clipboard = 1,
+    /// Screen list and screen selection.
+    Screens = 2,
+    /// Ctrl+Alt+Del and lock requests, and the notices that answer them.
+    SystemKeys = 4,
     /// Folders, resume, and fetching files from the agent.
-    Files = 2,
+    Files = 8,
 }
 
 /// A set of [`Capability`] bits. The default (empty) is what an older peer has.
@@ -347,7 +388,12 @@ impl Capabilities {
     /// Everything this build understands.
     #[must_use]
     pub const fn ours() -> Self {
-        Self(Capability::Clipboard as u32 | Capability::Files as u32)
+        Self(
+            Capability::Clipboard as u32
+                | Capability::Screens as u32
+                | Capability::SystemKeys as u32
+                | Capability::Files as u32,
+        )
     }
 
     #[must_use]
@@ -556,6 +602,23 @@ mod tests {
             Message::Notice {
                 kind: NoticeKind::ViewOnlyOn,
             },
+            Message::Notice {
+                kind: NoticeKind::SecureAttentionBlocked,
+            },
+            Message::Monitors {
+                screens: vec![ScreenInfo {
+                    id: r"\\.\DISPLAY1".to_string(),
+                    width: 2560,
+                    height: 1440,
+                    primary: true,
+                }],
+                active: r"\\.\DISPLAY1".to_string(),
+            },
+            Message::SelectMonitor {
+                id: r"\\.\DISPLAY2".to_string(),
+            },
+            Message::SystemAction(SystemAction::SecureAttention),
+            Message::SystemAction(SystemAction::Lock),
             Message::FileOffer {
                 transfer_id: "t1".to_string(),
                 name: "a.txt".to_string(),

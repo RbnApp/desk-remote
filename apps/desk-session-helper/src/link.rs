@@ -1,9 +1,10 @@
 //! IPC worker: talks to the service, runs capture/encode and injects input.
 
 use crate::inbox::FileInbox;
-use desk_service_core::FileShare;
 use crate::state::{CodeInfo, Notice, Shared};
-use desk_capture::{list_monitors, CursorPos, CursorTracker, MonitorSelector, ScreenRect};
+use desk_capture::{
+    list_monitors, CursorPos, CursorTracker, MonitorInfo, MonitorSelector, ScreenRect,
+};
 use desk_clipboard::{SystemClipboard, Watcher};
 use desk_codec::{EncodedSink, MediaPipeline, PipelineConfig};
 use desk_config::{ConfigManager, ServiceConfig};
@@ -14,12 +15,14 @@ use desk_ipc::{
     AgentInfo, IpcClient, IpcConnection, IpcMessage, PeerActivityKind, TailnetState, UpdateOutcome,
 };
 use desk_paths::DeskPaths;
-use desk_protocol::{ClipboardMessage, InputPayload, Message};
+use desk_protocol::{ClipboardMessage, InputPayload, Message, ScreenInfo, SystemAction};
+use desk_service_core::FileShare;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP,
 };
@@ -29,6 +32,8 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 /// helper (started by a restarted service) owns the session by then.
 const ORPHAN_AFTER: Duration = Duration::from_secs(20);
 const LOCK_POLL: Duration = Duration::from_secs(1);
+/// How often the screen list is re-read while someone watches (plug, unplug, rearrange).
+const SCREEN_POLL: Duration = Duration::from_secs(1);
 /// Cursor sampling period while a viewer watches (about 60 Hz), and the idle receive timeout.
 const CURSOR_POLL: Duration = Duration::from_millis(16);
 const IDLE_POLL: Duration = Duration::from_millis(100);
@@ -126,12 +131,34 @@ fn input_desktop_unavailable() -> bool {
     }
 }
 
-fn primary_rect() -> Option<ScreenRect> {
-    let monitors = list_monitors().ok()?;
-    MonitorSelector::Primary
-        .select(&monitors)
-        .ok()
-        .map(|m| m.rect)
+fn lock_workstation() {
+    // SAFETY: no arguments; asks Windows to lock the helper's own session.
+    if let Err(e) = unsafe { LockWorkStation() } {
+        tracing::warn!(error = %e, "cannot lock the PC");
+    }
+}
+
+fn monitors() -> Vec<MonitorInfo> {
+    list_monitors().unwrap_or_default()
+}
+
+/// The screen to show: the one asked for while it is attached, else the primary one.
+fn choose<'a>(monitors: &'a [MonitorInfo], wanted: Option<&str>) -> Option<&'a MonitorInfo> {
+    wanted
+        .and_then(|id| monitors.iter().find(|m| m.device_name == id))
+        .or_else(|| MonitorSelector::Primary.select(monitors).ok())
+}
+
+fn screen_infos(monitors: &[MonitorInfo]) -> Vec<ScreenInfo> {
+    monitors
+        .iter()
+        .map(|m| ScreenInfo {
+            id: m.device_name.clone(),
+            width: u32::try_from(m.rect.width()).unwrap_or(0),
+            height: u32::try_from(m.rect.height()).unwrap_or(0),
+            primary: m.primary,
+        })
+        .collect()
 }
 
 struct Session {
@@ -146,6 +173,13 @@ struct Session {
     /// Monitor the viewers see; the cursor is reported relative to it.
     rect: Option<ScreenRect>,
     last_cursor: Option<CursorPos>,
+    /// Screen a viewer asked for; `None` follows the primary one.
+    wanted_screen: Option<String>,
+    /// Last list and shown screen told to the viewers.
+    screens: (Vec<ScreenInfo>, String),
+    last_screen_poll: Instant,
+    /// `LockWorkStation`, replaceable so a test never locks the PC it runs on.
+    lock_pc: fn(),
     /// Never used by the secure-desktop helper, which neither polls it nor receives text.
     clipboard: Watcher<SystemClipboard>,
 }
@@ -174,6 +208,10 @@ impl Session {
             cursor: CursorTracker::new(),
             rect: None,
             last_cursor: None,
+            wanted_screen: None,
+            screens: Default::default(),
+            last_screen_poll: Instant::now(),
+            lock_pc: lock_workstation,
             clipboard: Watcher::new(SystemClipboard),
         }
     }
@@ -183,29 +221,81 @@ impl Session {
         if self.pipeline.viewer_count() == 0 {
             self.clipboard.skip_current();
         }
-        match primary_rect() {
-            None => {
-                tracing::warn!("no monitor attached; viewer sees an offline status");
-                let _ = self.conn.send(&IpcMessage::NoDisplay);
+        if self.refresh_screens(&monitors()) {
+            // A joining viewer has none of the shapes yet.
+            self.cursor.reset();
+            self.last_cursor = None;
+            self.announce_screens();
+            if let Err(e) = self.pipeline.viewer_join() {
+                tracing::error!(error = %e, "cannot start capture");
             }
-            Some(rect) => {
-                self.rect = Some(rect);
-                // A joining viewer has none of the shapes yet.
-                self.cursor.reset();
-                self.last_cursor = None;
-                if self.injector.is_none() {
-                    self.injector = Some(system_injector(rect));
-                }
-                if let Err(e) = self.pipeline.viewer_join() {
-                    tracing::error!(error = %e, "cannot start capture");
-                }
-            }
+        } else {
+            tracing::warn!("no monitor attached; viewer sees an offline status");
+            let _ = self.conn.send(&IpcMessage::NoDisplay);
         }
+    }
+
+    /// Points capture, input and cursor at the screen [`choose`] picks from `monitors` and
+    /// remembers the list. A screen that disappeared is forgotten, so the primary stays shown
+    /// when it comes back. `false` when nothing is attached.
+    fn refresh_screens(&mut self, monitors: &[MonitorInfo]) -> bool {
+        let Some(target) = choose(monitors, self.wanted_screen.as_deref()) else {
+            return false;
+        };
+        if self
+            .wanted_screen
+            .as_ref()
+            .is_some_and(|id| *id != target.device_name)
+        {
+            self.wanted_screen = None;
+        }
+        if self.rect != Some(target.rect) {
+            // Keys and buttons held on the old screen must not follow to the new one.
+            if let Some(inj) = self.injector.as_mut() {
+                let _ = inj.release_all();
+                inj.set_monitor(target.rect);
+            }
+            self.rect = Some(target.rect);
+            self.cursor.reset();
+            self.last_cursor = None;
+        }
+        if self.injector.is_none() {
+            self.injector = Some(system_injector(target.rect));
+        }
+        self.pipeline
+            .set_monitor(MonitorSelector::Index(target.index));
+        self.screens = (screen_infos(monitors), target.device_name.clone());
+        true
+    }
+
+    fn announce_screens(&self) {
+        let (screens, active) = self.screens.clone();
+        let _ = self
+            .conn
+            .send(&IpcMessage::Wire(Message::Monitors { screens, active }));
+    }
+
+    /// Re-reads the screens and tells the viewers when the list or the shown one changed.
+    fn update_screens(&mut self, monitors: &[MonitorInfo]) {
+        let before = self.screens.clone();
+        if self.refresh_screens(monitors) && self.screens != before {
+            self.announce_screens();
+        }
+    }
+
+    fn poll_screens(&mut self) {
+        if self.pipeline.viewer_count() == 0 || self.last_screen_poll.elapsed() < SCREEN_POLL {
+            return;
+        }
+        self.last_screen_poll = Instant::now();
+        self.update_screens(&monitors());
     }
 
     fn leave(&mut self) {
         self.pipeline.viewer_leave();
         if self.pipeline.viewer_count() == 0 {
+            // The next viewer starts on the primary screen until it asks for another.
+            self.wanted_screen = None;
             if let Some(inj) = self.injector.as_mut() {
                 let _ = inj.release_all();
             }
@@ -299,6 +389,10 @@ impl Session {
                 hold,
             } => self.pipeline.set_rate(bitrate_bps, fps, hold),
             IpcMessage::Wire(Message::InputEvent(payload)) => self.input(payload),
+            IpcMessage::Wire(Message::SelectMonitor { id }) => {
+                self.wanted_screen = Some(id);
+                self.update_screens(&monitors());
+            }
             other => return Some(other),
         }
         None
@@ -314,6 +408,7 @@ impl Session {
                     self.clipboard.apply(&text);
                 }
             }
+            IpcMessage::Wire(Message::SystemAction(SystemAction::Lock)) => (self.lock_pc)(),
             IpcMessage::FileIncoming {
                 transfer_id,
                 peer_name,
@@ -385,6 +480,8 @@ impl Session {
         for _ in 0..viewers {
             self.pipeline.viewer_leave();
         }
+        // Input lands on another desktop: map it again.
+        self.rect = None;
         for _ in 0..viewers {
             self.join();
         }
@@ -428,6 +525,7 @@ fn serve(conn: IpcConnection, cfg: &ServiceConfig, inbox_dir: &Path, shared: &Sh
                 break true;
             }
         }
+        session.poll_screens();
         session.poll_cursor();
         session.poll_clipboard();
         session.poll_lock();
@@ -471,6 +569,7 @@ fn serve_secure(conn: IpcConnection, cfg: &ServiceConfig, inbox_dir: &Path) -> b
             }
         }
         session.follow_desktop(&mut attached);
+        session.poll_screens();
         session.poll_cursor();
     };
     session.shutdown();
@@ -540,6 +639,36 @@ pub fn run(shared: &Arc<Shared>, paths: &DeskPaths, done: &Arc<AtomicBool>) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn screen(index: usize, primary: bool) -> MonitorInfo {
+        let left = i32::try_from(index).unwrap_or(0) * 1920;
+        MonitorInfo {
+            index,
+            adapter_index: 0,
+            output_index: 0,
+            adapter_name: String::new(),
+            device_name: format!("DISPLAY{index}"),
+            adapter_luid: 1,
+            vendor_id: 0,
+            rect: ScreenRect {
+                left,
+                top: 0,
+                right: left + 1920,
+                bottom: 1080,
+            },
+            primary,
+        }
+    }
+
+    #[test]
+    fn a_screen_that_disappears_falls_back_to_the_primary_one() {
+        let both = [screen(0, true), screen(1, false)];
+        let shown = |list: &[MonitorInfo], wanted| choose(list, wanted).map(|m| m.index);
+        assert_eq!(shown(&both, None), Some(0));
+        assert_eq!(shown(&both, Some("DISPLAY1")), Some(1));
+        assert_eq!(shown(&both[..1], Some("DISPLAY1")), Some(0));
+        assert_eq!(shown(&[], Some("DISPLAY1")), None);
+    }
 
     #[test]
     fn sign_in_balloon_shows_once_per_need() {

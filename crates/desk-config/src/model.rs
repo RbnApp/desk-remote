@@ -47,6 +47,9 @@ pub struct PairedPc {
     /// learns it. `None` means "show the real name" (`name`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    /// Screen of this PC shown last (Windows device name); asked for again on the next connect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<String>,
 }
 
 /// Longest display name a PC may be given, in characters.
@@ -123,6 +126,8 @@ pub struct PanelConfig {
     pub auto_update: bool,
     /// Text copied here or on the watched PC is available on both ("Shared clipboard").
     pub shared_clipboard: bool,
+    /// In full screen with control on, Win, Alt+Tab and the like go to the watched PC.
+    pub grab_system_keys: bool,
     /// Replaces the GitHub "latest release" feed the panel updates from (a URL that returns the
     /// same JSON). For tests against a local release source; `None` in production.
     pub update_feed_url: Option<String>,
@@ -147,6 +152,7 @@ impl Default for PanelConfig {
             idle_minutes: DEFAULT_IDLE_MINUTES,
             auto_update: true,
             shared_clipboard: true,
+            grab_system_keys: true,
             update_feed_url: None,
             window: None,
             paired_pcs: Vec::new(),

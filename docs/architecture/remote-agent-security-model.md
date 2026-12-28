@@ -51,6 +51,14 @@ was added that widens who may connect.
   token) there is no SYSTEM service, so the secure desktop stays out of reach there.
 - Both helpers are the same executable: service and helpers must be the same version.
 
+## Ctrl+Alt+Del and lock (DAPP-137)
+
+- Both are `Message::SystemAction`, accepted only from a viewer with control; view-only refuses them.
+- Lock is `LockWorkStation` in the user's session helper.
+- Ctrl+Alt+Del is Windows' Secure Attention Sequence. Only the agent **service** raises it (`SendSAS`, `sas.dll`); the console/portable agent answers "needs the service".
+- Windows lets a service do this only if the policy allows it: Group Policy *Computer Configuration > Administrative Templates > Windows Components > Windows Logon Options > Disable or enable software Secure Attention Sequence* = **Enabled** with **Services** (registry `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, `SoftwareSASGeneration` = 1, or 3 with Ease of Access). Not configured, the request is refused and the viewer is told. The agent never changes this policy.
+- Every request is written to the agent log.
+
 ## Limits
 
 - The agent service is not stopped from the tray; stopping it is an administrator action (`stop` / Services).

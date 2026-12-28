@@ -185,9 +185,11 @@ impl Inbound {
                 }
                 self.hub.update_rate();
             }
-            m @ (Message::InputEvent(_) | Message::RequestKeyframe | Message::Clipboard(_)) => {
-                self.hub.forward_from_viewer(self.id, m)
-            }
+            m @ (Message::InputEvent(_)
+            | Message::RequestKeyframe
+            | Message::Clipboard(_)
+            | Message::SelectMonitor { .. }
+            | Message::SystemAction(_)) => self.hub.forward_from_viewer(self.id, m),
             _ => {}
         }
     }

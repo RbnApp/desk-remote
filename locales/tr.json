@@ -213,6 +213,8 @@
       "mid": "orta",
       "bad": "yavaş"
     },
+    "screens": { "label": "Ekran", "main": "ana" },
+    "keys": { "label": "Tuş gönder", "exit_hint": "{keys} tam ekrandan çıkar" },
     "decoder": {
       "hw": "Donanım çözücü",
       "sw": "Yazılım çözücü"
@@ -232,7 +234,9 @@
       "host_viewonly_on": "{name} kontrolü kapattı — yalnız izleme",
       "host_viewonly_off": "Kontrole yeniden izin verildi",
       "clipboard_too_large": "Kopyalanan metin 1 MB sınırını aşıyor, gönderilmedi",
-      "clipboard_too_large_remote": "Uzak PC'de kopyalanan metin 1 MB sınırını aşıyor, gönderilmedi"
+      "clipboard_too_large_remote": "Uzak PC'de kopyalanan metin 1 MB sınırını aşıyor, gönderilmedi",
+      "secure_attention_blocked": "Karşı PC'de Windows ilkesi Ctrl+Alt+Del'e izin vermiyor",
+      "secure_attention_unavailable": "Ctrl+Alt+Del için karşı PC'de Desk-Remote servisi gerekir"
     },
     "screen_unavailable": {
       "title": "Ekran şu an kullanılamıyor",
@@ -333,6 +337,11 @@
       "peers_online": "Çevrimiçi cihazlar",
       "peers": "Toplam cihaz",
       "address": "Tailscale adresi"
+    },
+    "keys": {
+      "title": "Sistem tuşları",
+      "hint": "Tam ekranda ve kontrol açıkken Win, Alt+Tab gibi tuşlar kontrol edilen PC'ye gider. Ctrl+Alt+Enter çıkar. Win+L her zaman bu PC'yi kilitler; onu Tuş gönder menüsünden yolla.",
+      "label": "Sistem tuşlarını kontrol edilen PC'ye gönder"
     },
     "clipboard": {
       "title": "Ortak pano",

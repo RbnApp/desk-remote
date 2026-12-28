@@ -312,9 +312,8 @@ impl Job {
         meter: &mut Meter<'_>,
         connected: &mut bool,
     ) -> Result<Option<String>, Failure> {
-        let session = || {
-            open(self.backend.as_ref(), &self.pc).map_err(|code| Failure { code, retry: true })
-        };
+        let session =
+            || open(self.backend.as_ref(), &self.pc).map_err(|code| Failure { code, retry: true });
         match &self.work {
             Work::Send(path) => {
                 // Local checks first: a file over the limit never opens a connection.

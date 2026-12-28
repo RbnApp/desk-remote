@@ -220,6 +220,7 @@ mod tests {
             name: "MINIPC".into(),
             address: None,
             alias: None,
+            monitor: None,
         };
         assert_eq!(pc.display_name(), "MINIPC");
         pc.alias = Some("Salon".into());

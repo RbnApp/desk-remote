@@ -50,24 +50,22 @@ impl FileInbox {
             self.send(reply);
             return;
         }
-        match msg {
-            other => match self.receiver.handle(other) {
-                Handled::Saved { reply, path } => {
-                    self.send(reply);
-                    let body = t("tray.file_body")
-                        .replace("{peer}", &self.current_peer)
-                        .replace("{name}", &self.current_name);
-                    shared.update(|ui| {
-                        ui.pending_notice = Some(Notice {
-                            title: t("tray.file_title"),
-                            body,
-                            open: Some(path),
-                        });
+        match self.receiver.handle(msg) {
+            Handled::Saved { reply, path } => {
+                self.send(reply);
+                let body = t("tray.file_body")
+                    .replace("{peer}", &self.current_peer)
+                    .replace("{name}", &self.current_name);
+                shared.update(|ui| {
+                    ui.pending_notice = Some(Notice {
+                        title: t("tray.file_title"),
+                        body,
+                        open: Some(path),
                     });
-                }
-                Handled::Failed { reply } | Handled::Reply { reply } => self.send(reply),
-                Handled::Nothing | Handled::Progress { .. } => {}
-            },
+                });
+            }
+            Handled::Failed { reply } | Handled::Reply { reply } => self.send(reply),
+            Handled::Nothing | Handled::Progress { .. } => {}
         }
     }
 

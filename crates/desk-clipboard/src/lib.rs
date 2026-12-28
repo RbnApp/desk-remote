@@ -56,6 +56,16 @@ impl<P: ClipboardPort> Watcher<P> {
         self.seen = Some(self.port.sequence());
     }
 
+    /// The clipboard's sequence number now.
+    pub fn sequence(&mut self) -> u32 {
+        self.port.sequence()
+    }
+
+    /// Continues an earlier watch: content newer than `sequence` is offered.
+    pub fn resume_from(&mut self, sequence: u32) {
+        self.seen = Some(sequence);
+    }
+
     /// The message to send if the clipboard changed: the new text, or that it is too large.
     /// Private and non-text content is never offered.
     pub fn poll(&mut self) -> Option<ClipboardMessage> {

@@ -71,6 +71,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         config_path,
         config: Mutex::new(panel_config),
         sessions,
+        key_grab: Mutex::default(),
         updates,
         incoming,
         picks: Arc::clone(&picks),
@@ -81,6 +82,9 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     // One panel only: a second `--send` start hands its paths to the running panel and exits.
     let single_picks = Arc::clone(&picks);
     let builder = tauri::Builder::default()
+        // The panel reads no raw device events; registering for them would also stop the key
+        // grab's low-level hook from seeing keys while our own window is focused.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_single_instance::init(
             move |app, argv, _cwd| match shell_menu::parse_send_args(&argv) {
                 Some(paths) => single_picks.push(app, paths),
@@ -143,6 +147,9 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         commands::viewer_request_keyframe,
         commands::viewer_set_active,
         commands::viewer_set_clipboard,
+        commands::viewer_select_monitor,
+        commands::viewer_system_action,
+        commands::viewer_grab_keys,
         commands::viewer_sessions,
         commands::viewer_idle,
         commands::viewer_keep_alive,
@@ -166,8 +173,8 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         transfer_demo::transfer_limits,
         transfer_demo::transfer_set_limit,
         transfer_demo::transfer_send,
-            transfer_demo::transfer_fetch,
-            transfer_demo::remote_list,
+        transfer_demo::transfer_fetch,
+        transfer_demo::remote_list,
         transfer_demo::transfer_cancel,
         transfer_demo::transfer_answer,
         transfer_demo::demo_transfer_pick,
@@ -198,6 +205,9 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         commands::viewer_request_keyframe,
         commands::viewer_set_active,
         commands::viewer_set_clipboard,
+        commands::viewer_select_monitor,
+        commands::viewer_system_action,
+        commands::viewer_grab_keys,
         commands::viewer_sessions,
         commands::viewer_idle,
         commands::viewer_keep_alive,
@@ -215,8 +225,8 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         commands::incoming_disconnect,
         commands::incoming_set_mode,
         commands::transfer_send,
-            commands::transfer_fetch,
-            commands::remote_list,
+        commands::transfer_fetch,
+        commands::remote_list,
         commands::transfer_cancel,
         commands::transfer_limits,
         commands::transfer_set_limit,

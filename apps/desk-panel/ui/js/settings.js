@@ -25,6 +25,7 @@ export async function saveSettings(patch) {
       idleMinutes: patch.idle_minutes ?? null,
       autoUpdate: patch.auto_update ?? null,
       sharedClipboard: patch.shared_clipboard ?? null,
+      grabSystemKeys: patch.grab_system_keys ?? null,
     },
   });
   if (patch.language !== undefined) await loadCatalog();
@@ -60,6 +61,11 @@ function idleSection() {
 function clipboardSection() {
   return `<section class="sec"><div><h2>${t("set.clipboard.title")}</h2><p class="hint">${t("set.clipboard.hint")}</p></div>
     <label class="sw"><input type="checkbox" id="sharedClipboard" role="switch" ${S.settings.shared_clipboard ? "checked" : ""}><span class="tr"></span><span>${t("set.clipboard.label")}</span></label></section>`;
+}
+
+function grabKeysSection() {
+  return `<section class="sec"><div><h2>${t("set.keys.title")}</h2><p class="hint">${t("set.keys.hint")}</p></div>
+    <label class="sw"><input type="checkbox" id="grabSystemKeys" role="switch" ${S.settings.grab_system_keys ? "checked" : ""}><span class="tr"></span><span>${t("set.keys.label")}</span></label></section>`;
 }
 
 function tailscaleSection() {
@@ -104,7 +110,7 @@ function renderSettings() {
     <section class="sec"><div><h2>${t("set.mode.title")}</h2><p class="hint">${t("set.mode.hint")}</p></div>${Seg("mode", t("set.mode.title"), modes, S.settings.mode)}</section>
     <section class="sec"><div><h2>${t("set.lang.title")}</h2><p class="hint">${t("set.lang.hint")}</p></div>${Seg("lang", t("set.lang.title"), langs, S.settings.language)}</section>`,
     transfer: transferSettings,
-    connection: () => idleSection() + clipboardSection() + tailscaleSection(),
+    connection: () => idleSection() + clipboardSection() + grabKeysSection() + tailscaleSection(),
     updates: updateSettings,
   };
   const tabs = TABS.map(

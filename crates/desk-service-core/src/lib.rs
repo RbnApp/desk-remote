@@ -25,6 +25,7 @@ mod outbox;
 mod pace;
 mod remote;
 pub mod role;
+mod sas;
 mod scm;
 mod self_update;
 mod share;

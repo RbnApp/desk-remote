@@ -6,6 +6,9 @@ only when the owner asks for a build. See [release flow](docs/architecture/relea
 ## Unreleased
 
 **New**
+- A PC with more than one screen: pick the screen in the viewer's toolbar. The connection stays up, the choice is remembered for that PC, and an unplugged screen falls back to the main one. Everyone watching the same PC sees the same screen. Both ends need this version.
+- "Send keys" menu (with control on): Ctrl+Alt+Del, Win, Alt+Tab, Ctrl+Shift+Esc, Win+L. Ctrl+Alt+Del works only with the agent installed as a service on a PC whose Windows policy allows services to send it.
+- In full screen with control on, Win, Alt+Tab and similar keys go to the controlled PC; Ctrl+Alt+Enter leaves. It can be turned off ("Send system keys to the controlled PC").
 - The picture follows the speed of the connection: on a slow line the PC lowers the bitrate (and, if needed, the frame rate) instead of letting old frames pile up, and raises it again when the line opens. Keys, mouse and cursor no longer wait behind video. Both ends need this version.
 - A dropped session comes back by itself: quick retries first, then every 10 seconds for 10 minutes, long enough for the other PC to restart. The screen counts down to the next attempt and has "Retry now" and "Give up". It connects as soon as the PC is seen online again, keeps the control switch, and does not retry after a refusal, a removed pairing or a disconnect by the owner of the PC.
 - Shared clipboard: text copied on the panel or on the controlled PC is available on both (up to 1 MiB). It works only for the focused tab with control on, never in view-only mode or on the lock/UAC screen, and skips content that password managers keep out of clipboard history. "Shared clipboard" can be turned off in the panel and in the agent's Settings window.
@@ -17,6 +20,8 @@ only when the owner asks for a build. See [release flow](docs/architecture/relea
 - Releases announce which optional messages they understand, so a panel and an agent of different releases stay connected.
 
 **Fixed**
+- Turning control off while a key was held no longer leaves that key pressed on the controlled PC.
+- After an automatic reconnect the panel's clipboard no longer overwrites what was copied on the controlled PC meanwhile.
 - Libraries with published security advisories were updated, including the one behind the encrypted connection (`snow`).
 
 ## 0.1.2

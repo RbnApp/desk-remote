@@ -126,6 +126,10 @@ File transfer (row 13) is one rule set for every receiver: the panel's own host 
 - **Rules**: text only, up to `CLIPBOARD_TEXT_MAX`; content that a password manager keeps out of history is not read; the text is never logged (direction and length only). The panel shares only for the focused tab with control on; the agent relays only while its setting is on, view-only is off and the desktop is unlocked.
 - **Strictly Forbidden Outside Owner**:
   - Calling the Win32 clipboard API directly.
+
+### 3.6.2. System key grab (`crates/desk-input`, `KeyGrab`)
+- **Owner**: `crates/desk-input` (`grab` module: the only low-level keyboard hook).
+- **Rules**: the panel grabs only in full screen, with control on, for the focused tab, while "Send system keys" is on. Every physical key then goes to the PC on one path (order is kept); injected keys, and all keys while another window is in front, pass. Ctrl+Alt+Enter leaves; held keys are released when the grab ends. Win+L and Ctrl+Alt+Del belong to Windows and are sent from the "Send keys" menu instead.
 - **Strictly Forbidden Outside Owner**:
   - Defining ad-hoc message structs in applications.
   - Manual byte-level bitmasking or slicing in transport consumers.

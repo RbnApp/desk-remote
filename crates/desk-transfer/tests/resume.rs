@@ -76,7 +76,7 @@ impl Link for Loop<'_> {
     }
 }
 
-const CHUNK: usize = desk_protocol::FILE_CHUNK_MAX;
+const CHUNK: usize = desk_protocol::FILE_CHUNK;
 
 fn pattern(len: usize, seed: u8) -> Vec<u8> {
     (0..len).map(|i| (i % 251) as u8 ^ seed).collect()

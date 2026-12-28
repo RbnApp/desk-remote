@@ -279,10 +279,7 @@ fn stream(
             return Err(SendError::Cancelled);
         }
         // The receiver may abort at any time (cancel, disk full, limit exceeded).
-        if let Some(msg) = link
-            .recv(Duration::ZERO)
-            .map_err(SendError::net)?
-        {
+        if let Some(msg) = link.recv(Duration::ZERO).map_err(SendError::net)? {
             if let Some(err) = abort_reason(&msg, id) {
                 return Err(err);
             }

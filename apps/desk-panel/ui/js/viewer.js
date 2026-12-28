@@ -17,6 +17,16 @@ const HIDE_DELAY_MS = 3000;
 const IDLE_POLL_MS = 1000;
 const LATENCY_GOOD_MS = 80;
 const LATENCY_FAIR_MS = 200;
+/** Also leaves the key grab; the same chord is handled here when the grab is off. */
+const EXIT_CHORD = "Ctrl+Alt+Enter";
+/** "Send keys" menu: chords are ordinary key presses, `system` entries need the PC's service. */
+const SPECIAL_KEYS = [
+  { id: "cad", label: "Ctrl+Alt+Del", system: "SecureAttention" },
+  { id: "win", label: "Win", codes: ["MetaLeft"] },
+  { id: "alttab", label: "Alt+Tab", codes: ["AltLeft", "Tab"] },
+  { id: "taskmgr", label: "Ctrl+Shift+Esc", codes: ["ControlLeft", "ShiftLeft", "Escape"] },
+  { id: "lock", label: "Win+L", system: "Lock" },
+];
 
 /** What the window shows: open tabs in order, the active one, and the optional two-up pair. */
 export const workspace = { order: [], active: null, split: false, pair: [], focus: null, fs: false };
@@ -68,6 +78,10 @@ class Viewer {
     this.chain = Promise.resolve();
     this.idleWarned = false;
     this.clipboardOn = false;
+    // The PC's screens and what its agent understands; both arrive after each connect.
+    this.screens = [];
+    this.activeScreen = "";
+    this.systemKeys = false;
     this.el = this.buildPane();
     this.canvas = this.el.querySelector("canvas");
     this.cursor = new RemoteCursor(this.el.querySelector(".screen"), this.canvas);
@@ -93,6 +107,18 @@ class Viewer {
       <div class="stage"><div class="screen viewonly"><canvas tabindex="0" width="1280" height="720" aria-label="${esc(this.pc.name)}"></canvas></div><div class="overlay-host"></div><div class="idle-banner" hidden></div></div>`;
     // Capture phase: the pane becomes the focused side before the canvas handles the click.
     el.addEventListener("pointerdown", () => setFocus(this.pc.id), true);
+    el.addEventListener("change", (e) => {
+      if (e.target.dataset.pick === "screen") this.selectScreen(e.target.value);
+      else if (e.target.dataset.pick === "keys") this.sendSpecial(e.target.value);
+    });
+    // Ahead of the remote input binding, so the chord is never sent to the watched PC.
+    el.addEventListener("keydown", (e) => {
+      if (!workspace.fs || e.code !== "Enter" || !e.ctrlKey || !e.altKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.releaseKeys();
+      toggleFullscreen();
+    }, true);
     return el;
   }
 
@@ -103,6 +129,47 @@ class Viewer {
     if (on === this.clipboardOn) return;
     this.clipboardOn = on;
     invoke("viewer_set_clipboard", { pcId: this.pc.id, on }).catch(() => {});
+  }
+
+  get canSendKeys() {
+    return this.control && !this.hostViewOnly && this.phase === "live" && !this.screenUnavailable;
+  }
+
+  selectScreen(id) {
+    this.releaseKeys();
+    this.activeScreen = id;
+    invoke("viewer_select_monitor", { pcId: this.pc.id, id }).catch(() => {});
+    this.canvas.focus({ preventScroll: true });
+  }
+
+  async sendSpecial(id) {
+    const key = SPECIAL_KEYS.find((k) => k.id === id);
+    this.paint(); // the menu goes back to its title
+    this.canvas.focus({ preventScroll: true });
+    if (!key || !this.canSendKeys) return;
+    const send = (command, args) => invoke(command, { pcId: this.pc.id, ...args }).catch(() => {});
+    if (key.system) {
+      await send("viewer_system_action", { action: key.system });
+      return;
+    }
+    for (const code of key.codes) await send("viewer_input", { event: { kind: "key", code, pressed: true } });
+    for (const code of [...key.codes].reverse()) await send("viewer_input", { event: { kind: "key", code, pressed: false } });
+  }
+
+  screenPicker() {
+    if (this.screens.length < 2) return "";
+    const options = this.screens.map((s, i) => {
+      const label = `${i + 1} · ${s.width}×${s.height}${s.primary ? ` (${t("view.screens.main")})` : ""}`;
+      return `<option value="${esc(s.id)}" ${s.id === this.activeScreen ? "selected" : ""}>${esc(label)}</option>`;
+    });
+    return `<select class="pick" data-pick="screen" aria-label="${t("view.screens.label")}" title="${t("view.screens.label")}">${options.join("")}</select>`;
+  }
+
+  keyMenu() {
+    if (!this.canSendKeys) return "";
+    const options = SPECIAL_KEYS.filter((k) => this.systemKeys || !k.system)
+      .map((k) => `<option value="${k.id}">${k.label}</option>`);
+    return `<select class="pick" data-pick="keys" aria-label="${t("view.keys.label")}"><option value="" selected disabled hidden>${t("view.keys.label")}</option>${options.join("")}</select>`;
   }
 
   get latencyMs() {
@@ -127,7 +194,8 @@ class Viewer {
       ? `<span class="stat ${cls}" data-stat="lat"><span>${t("view.latency")}</span><b>${ms}</b>ms<span class="sr">${t(`view.lat.${cls}`)}</span></span>
        <span class="stat" data-stat="fps"><b>${this.fps}</b>fps</span>
        <span class="dec">${this.hardware ? t("view.decoder.hw") : t("view.decoder.sw")}</span><span class="sep"></span>
-       ${this.hostViewOnly ? `<span class="pill host" id="${note}">${ic("alert")}<span>${t("view.hostviewonly.pill")}</span></span>` : ""}<label class="sw ${this.hostViewOnly ? "locked" : ""}" title="${esc(this.hostViewOnly ? t("view.hostviewonly.tip", { name: this.pc.name }) : this.control ? t("view.mode.control_hint") : t("view.mode.view_hint"))}"><input type="checkbox" data-ctl ${this.control ? "checked" : ""} ${this.hostViewOnly ? `aria-disabled="true" aria-describedby="${note}"` : ""} role="switch"><span class="tr"></span><span class="pill ${this.control ? "ctl" : ""}">${ic(this.control ? "pointer" : "eye")}<span>${this.control ? t("view.mode.control") : t("view.mode.view")}</span></span><span class="sr">${t("view.control.toggle")}</span></label>`
+       ${this.hostViewOnly ? `<span class="pill host" id="${note}">${ic("alert")}<span>${t("view.hostviewonly.pill")}</span></span>` : ""}<label class="sw ${this.hostViewOnly ? "locked" : ""}" title="${esc(this.hostViewOnly ? t("view.hostviewonly.tip", { name: this.pc.name }) : this.control ? t("view.mode.control_hint") : t("view.mode.view_hint"))}"><input type="checkbox" data-ctl ${this.control ? "checked" : ""} ${this.hostViewOnly ? `aria-disabled="true" aria-describedby="${note}"` : ""} role="switch"><span class="tr"></span><span class="pill ${this.control ? "ctl" : ""}">${ic(this.control ? "pointer" : "eye")}<span>${this.control ? t("view.mode.control") : t("view.mode.view")}</span></span><span class="sr">${t("view.control.toggle")}</span></label>
+       ${this.screenPicker()}${this.keyMenu()}${workspace.fs && this.canSendKeys ? `<span class="exit-hint">${t("view.keys.exit_hint", { keys: EXIT_CHORD })}</span>` : ""}`
       : "";
     const demo = S.info.demo
       ? `<button class="btn sm" data-act="demo-drop">${ic("wifi-off")}<span class="opt">${t("view.demo.drop")}</span></button><button class="btn sm" data-act="demo-toggle-screen">${ic("alert")}<span class="opt">Ekran</span></button>`
@@ -173,6 +241,7 @@ class Viewer {
     this.el.querySelector(".screen").className = `screen ${this.control ? "control" : "viewonly"}`;
     this.armHide();
     this.syncClipboard();
+    syncGrab();
     hooks.change();
   }
 
@@ -307,6 +376,14 @@ class Viewer {
       case "rtt":
         this.rtt = message.ms;
         break;
+      case "monitors":
+        this.screens = message.screens;
+        this.activeScreen = message.active;
+        this.paint();
+        break;
+      case "features":
+        this.systemKeys = message.systemKeys;
+        break;
       case "status":
         this.onStatus(message.online);
         break;
@@ -336,7 +413,7 @@ class Viewer {
       this.hostViewOnly = false;
       this.paint();
       toast(t("view.toast.host_viewonly_off"));
-    } else if (kind === "clipboard_too_large" || kind === "clipboard_too_large_remote") {
+    } else if (["clipboard_too_large", "clipboard_too_large_remote", "secure_attention_blocked", "secure_attention_unavailable"].includes(kind)) {
       toast(t(`view.toast.${kind}`));
     } else if (kind === "disconnected_by_host") {
       this.token += 1;
@@ -360,9 +437,11 @@ class Viewer {
     // The new session states its own rules; control the user had stays unless it says view only.
     this.hostViewOnly = false;
     this.clipboardOn = false; // a new link starts without sharing
+    this.screens = [];
+    this.systemKeys = false;
     if (!this.outage) this.phase = "connecting";
     this.paint();
-    await invoke("viewer_connect", { pcId: this.pc.id, events: channel });
+    await invoke("viewer_connect", { pcId: this.pc.id, resume: !!this.outage, events: channel });
     if (token !== this.token) return;
     this.phase = this.phase === "lost" ? "connecting" : this.phase;
     // The backend only knows the session from here on; tell it again whether to share.
@@ -473,6 +552,8 @@ class Viewer {
       switchEl()?.focus({ preventScroll: true });
       return;
     }
+    // Release while input still flows, or the watched PC keeps the keys down.
+    if (!on) this.releaseKeys();
     this.control = on;
     this.paint();
     toast(on ? t("view.toast.control") : t("view.toast.viewonly"));
@@ -488,6 +569,7 @@ class Viewer {
     this.releaseKeys();
     this.resizeObserver.disconnect();
     this.cursor.close();
+    syncGrab();
     this.pipeline?.close();
     this.pipeline = null;
     this.el.remove();
@@ -500,6 +582,31 @@ export function createViewer(pc) {
   return new Viewer(pc);
 }
 
+// ---------- system key grab ----------
+
+/** The PC whose session gets every key; "" while this PC keeps its keyboard. */
+let grabbed = "";
+
+/** In full screen with control on, the focused PC gets Win, Alt+Tab and the like too. */
+export function syncGrab() {
+  const v = focusedViewer();
+  const wanted = S.settings.grab_system_keys && workspace.fs && S.screen === "viewer"
+    && document.hasFocus() && v?.canSendKeys ? v.pc.id : "";
+  if (wanted === grabbed) return;
+  grabbed = wanted;
+  invoke("viewer_grab_keys", { pcId: wanted || null }).catch(() => {});
+}
+
+window.addEventListener("blur", () => {
+  focusedViewer()?.releaseKeys();
+  syncGrab();
+});
+window.addEventListener("focus", syncGrab);
+
+window.__TAURI__.event?.listen("grab-exit", () => {
+  if (workspace.fs) toggleFullscreen();
+});
+
 // ---------- workspace: which viewers are shown ----------
 
 const markFocus = () => {
@@ -507,10 +614,12 @@ const markFocus = () => {
     v.el.classList.toggle("focused", workspace.split && v.pc.id === workspace.focus);
     v.syncClipboard();
   }
+  syncGrab();
 };
 
 export function setFocus(pcId) {
   if (workspace.focus === pcId) return;
+  focusedViewer()?.releaseKeys();
   workspace.focus = pcId;
   markFocus();
   hooks.change();
@@ -518,12 +627,16 @@ export function setFocus(pcId) {
 
 /** Tells the backend which sessions are on screen; the rest stop streaming. */
 export function syncActive() {
+  // First: releases of grabbed keys must leave before a session is paused.
+  syncGrab();
   const visible = visibleIds();
   for (const v of viewers.values()) v.setActive(visible.includes(v.pc.id));
 }
 
 /** Puts the visible pane(s) into the workspace and refreshes tabs and activity. */
 export function layout() {
+  // Leaving the viewer screen or switching tabs must not keep the keyboard.
+  queueMicrotask(syncGrab);
   const host = $("#workspace");
   if (host && workspace.active) {
     const shown = (workspace.split ? workspace.pair : [workspace.active]).map((id) => viewers.get(id).el);
