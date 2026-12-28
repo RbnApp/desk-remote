@@ -15,7 +15,7 @@ use desk_crypto::{DeviceIdentity, PairingManager, TrustStore};
 use desk_error::DeskResult;
 use desk_ipc::{pipe_access_sddl, IpcClient, IpcMessage, IpcServer};
 use desk_paths::DeskPaths;
-use desk_protocol::{InputPayload, Message};
+use desk_protocol::{InputPayload, Message, NoticeKind, ScreenInfo, SystemAction};
 use desk_service_core::{HostOptions, ServiceHost};
 use desk_transport::{connect, PeerTarget, Session};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -24,6 +24,69 @@ use std::time::{Duration, Instant};
 
 const FRAME_BYTES: usize = 4000;
 const FRAME_EVERY: Duration = Duration::from_millis(33);
+
+const MAIN_SCREEN: &str = r"\\.\DISPLAY1";
+const SECOND_SCREEN: &str = r"\\.\DISPLAY2";
+
+fn two_screens(active: &str) -> Message {
+    let screen = |id: &str, width, height, primary| ScreenInfo {
+        id: id.to_string(),
+        width,
+        height,
+        primary,
+    };
+    Message::Monitors {
+        screens: vec![
+            screen(MAIN_SCREEN, 2560, 1440, true),
+            screen(SECOND_SCREEN, 1920, 1080, false),
+        ],
+        active: active.to_string(),
+    }
+}
+
+/// The first message `wanted` accepts, skipping video.
+fn wait_for<T>(session: &mut Session, mut wanted: impl FnMut(Message) -> Option<T>) -> T {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        if let Ok(Some(message)) = session.recv_timeout(Duration::from_millis(20)) {
+            if let Some(found) = wanted(message) {
+                return found;
+            }
+        }
+    }
+    panic!("the expected message did not arrive");
+}
+
+fn active_screen(message: Message) -> Option<String> {
+    match message {
+        Message::Monitors { active, .. } => Some(active),
+        _ => None,
+    }
+}
+
+#[test]
+fn screen_choice_and_system_keys_travel_over_the_encrypted_link() -> DeskResult<()> {
+    let agent = Agent::start(false)?;
+    let mut viewer = agent.viewer()?;
+    assert_eq!(wait_for(&mut viewer, active_screen), MAIN_SCREEN);
+
+    viewer.send(&Message::SelectMonitor {
+        id: SECOND_SCREEN.to_string(),
+    })?;
+    assert_eq!(wait_for(&mut viewer, active_screen), SECOND_SCREEN);
+
+    // This host is not the Windows service, so it never calls SendSAS.
+    viewer.send(&Message::SystemAction(SystemAction::SecureAttention))?;
+    let kind = wait_for(&mut viewer, |message| match message {
+        Message::Notice { kind } => Some(kind),
+        _ => None,
+    });
+    assert_eq!(kind, NoticeKind::SecureAttentionUnavailable);
+
+    viewer.send(&Message::SystemAction(SystemAction::Lock))?;
+    assert_eq!(wait_for(&mut viewer, active_screen), "locked");
+    Ok(())
+}
 
 /// A host plus the fake capture pipeline behind it.
 struct Agent {
@@ -84,6 +147,7 @@ impl Agent {
                     Ok(Some(IpcMessage::Wire(Message::ViewerJoin))) => {
                         viewers += 1;
                         key = true;
+                        hub.on_helper_message(IpcMessage::Wire(two_screens(MAIN_SCREEN)));
                         hub.on_helper_message(IpcMessage::Wire(Message::VideoConfig {
                             codec: "h264".into(),
                             width: 640,
@@ -95,6 +159,13 @@ impl Agent {
                         viewers = viewers.saturating_sub(1);
                     }
                     Ok(Some(IpcMessage::Wire(Message::RequestKeyframe))) => key = true,
+                    Ok(Some(IpcMessage::Wire(Message::SelectMonitor { id }))) => {
+                        hub.on_helper_message(IpcMessage::Wire(two_screens(&id)));
+                    }
+                    Ok(Some(IpcMessage::Wire(Message::SystemAction(SystemAction::Lock)))) => {
+                        // Stand-in only: the next screen list says the request arrived.
+                        hub.on_helper_message(IpcMessage::Wire(two_screens("locked")));
+                    }
                     Ok(Some(IpcMessage::Wire(Message::InputEvent(_)))) => {
                         inputs.fetch_add(1, Ordering::SeqCst);
                     }

@@ -81,6 +81,10 @@ document.addEventListener("change", async (e) => {
     await saveSettings({ shared_clipboard: checked });
     render();
     refocus("#sharedClipboard");
+  } else if (id === "grabSystemKeys") {
+    await saveSettings({ grab_system_keys: checked });
+    render();
+    refocus("#grabSystemKeys");
   } else if (id === "incEnabled") {
     setIncomingEnabled(checked);
   } else if (e.target.dataset.ctl !== undefined) {

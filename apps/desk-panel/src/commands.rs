@@ -3,12 +3,14 @@
 use crate::backend::{Backend, Candidate, InputEvent, PcInfo, SessionEvent};
 use crate::sessions::{SessionInfo, Sessions};
 use desk_config::{clean_pc_alias, ConfigManager, PairedPc, PanelConfig};
+use desk_input::{GrabEvent, KeyGrab};
+use desk_protocol::SystemAction;
 use desk_theme::{ResolvedTheme, ThemeMode};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::State;
+use tauri::{Emitter, State};
 
 /// Bytes before the Annex-B payload in a binary frame message: keyframe flag + `ts_us` (LE).
 const FRAME_HEADER_LEN: usize = 9;
@@ -19,6 +21,8 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub config: Mutex<PanelConfig>,
     pub sessions: Arc<Sessions>,
+    /// The system key grab and the PC it feeds; at most one.
+    pub key_grab: Mutex<Option<(String, KeyGrab)>>,
     #[cfg_attr(feature = "demo", allow(dead_code))]
     pub incoming: Arc<crate::incoming::IncomingManager>,
     pub picks: Arc<crate::shell_menu::PickCollector>,
@@ -99,6 +103,7 @@ pub struct SettingsPatch {
     idle_minutes: Option<u32>,
     auto_update: Option<bool>,
     shared_clipboard: Option<bool>,
+    grab_system_keys: Option<bool>,
 }
 
 #[tauri::command]
@@ -127,6 +132,9 @@ pub fn update_settings(
     }
     if let Some(v) = patch.shared_clipboard {
         cfg.shared_clipboard = v;
+    }
+    if let Some(v) = patch.grab_system_keys {
+        cfg.grab_system_keys = v;
     }
     cfg.sanitize();
     ConfigManager::save(&state.config_path, &*cfg).map_err(|e| e.to_string())?;
@@ -318,6 +326,13 @@ pub async fn viewer_connect(
             SessionEvent::Rtt { ms } => {
                 InvokeResponseBody::Json(serde_json::json!({"type":"rtt","ms":ms}).to_string())
             }
+            SessionEvent::Monitors { screens, active } => InvokeResponseBody::Json(
+                serde_json::json!({"type":"monitors","screens":screens,"active":active})
+                    .to_string(),
+            ),
+            SessionEvent::Features { system_keys } => InvokeResponseBody::Json(
+                serde_json::json!({"type":"features","systemKeys":system_keys}).to_string(),
+            ),
             SessionEvent::Status { online } => InvokeResponseBody::Json(
                 serde_json::json!({"type":"status","online":online}).to_string(),
             ),
@@ -400,6 +415,67 @@ pub fn viewer_set_active(
 pub fn viewer_set_clipboard(state: State<'_, AppState>, pc_id: String, on: bool) {
     let on = on && lock(&state.config).shared_clipboard;
     state.sessions.set_clipboard(&pc_id, on);
+}
+
+/// Shows another screen of `pc_id` and remembers the choice for this PC.
+#[tauri::command]
+pub fn viewer_select_monitor(
+    state: State<'_, AppState>,
+    pc_id: String,
+    id: String,
+) -> Result<(), String> {
+    state.sessions.select_monitor(&pc_id, &id);
+    let mut cfg = lock(&state.config);
+    let Some(pc) = cfg.paired_pcs.iter_mut().find(|p| p.id == pc_id) else {
+        return Err("unpaired".to_string());
+    };
+    pc.monitor = Some(id);
+    ConfigManager::save(&state.config_path, &*cfg).map_err(|e| e.to_string())
+}
+
+/// Ctrl+Alt+Del or "lock" on the watched PC (menu only; needs control, checked by the host).
+#[tauri::command]
+pub fn viewer_system_action(state: State<'_, AppState>, pc_id: String, action: SystemAction) {
+    state.sessions.system_action(&pc_id, action);
+}
+
+/// Hands every key to the session of `pc_id` (full screen with control on); `None` gives the
+/// keyboard back to this PC. Ctrl+Alt+Enter emits `grab-exit`. The setting has the last word.
+#[tauri::command]
+pub fn viewer_grab_keys(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pc_id: Option<String>,
+) -> Result<bool, String> {
+    let wanted = pc_id.filter(|_| lock(&state.config).grab_system_keys);
+    let mut grab = lock(&state.key_grab);
+    if grab.as_ref().map(|(id, _)| id) == wanted.as_ref() {
+        return Ok(grab.is_some());
+    }
+    // The old grab releases its keys before the next one starts.
+    *grab = None;
+    let Some(pc_id) = wanted else {
+        return Ok(false);
+    };
+    let sessions = Arc::clone(&state.sessions);
+    let target = pc_id.clone();
+    let hook = KeyGrab::start(move |event| match event {
+        GrabEvent::Key { scancode, down } => sessions.input(
+            &target,
+            &InputEvent::Scan {
+                scancode,
+                pressed: down,
+            },
+        ),
+        GrabEvent::Exit => {
+            if let Err(e) = app.emit("grab-exit", &target) {
+                tracing::warn!(error = %e, "cannot report the exit chord");
+            }
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    *grab = Some((pc_id, hook));
+    Ok(true)
 }
 
 /// Idle verdict of one session (the viewer polls it): `active`, `warn` with `secs_left`, or

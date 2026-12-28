@@ -969,6 +969,7 @@ dependencies = [
  "desk-crypto",
  "desk-error",
  "desk-i18n",
+ "desk-input",
  "desk-logger",
  "desk-paths",
  "desk-protocol",

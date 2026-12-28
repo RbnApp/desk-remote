@@ -97,6 +97,9 @@ struct Shared {
     config: PipelineConfig,
     sink: Arc<dyn EncodedSink>,
     stop: AtomicBool,
+    /// Screen being captured; `switched` asks the running session to rebuild on it.
+    monitor: Mutex<MonitorSelector>,
+    switched: AtomicBool,
     want_keyframe: AtomicBool,
     counters: Counters,
     encoder_name: Mutex<String>,
@@ -159,6 +162,8 @@ impl MediaPipeline {
     pub fn new(config: PipelineConfig, sink: Arc<dyn EncodedSink>) -> Self {
         Self {
             shared: Arc::new(Shared {
+                monitor: Mutex::new(config.monitor),
+                switched: AtomicBool::new(false),
                 config,
                 sink,
                 stop: AtomicBool::new(false),
@@ -229,6 +234,20 @@ impl MediaPipeline {
         self.shared.set_rate(bitrate_bps, fps, hold);
     }
 
+    /// Captures another screen from now on; a running session restarts on it (a new
+    /// [`EncodedSink::on_config`] and keyframe follow). No-op for the current one.
+    pub fn set_monitor(&self, monitor: MonitorSelector) {
+        let mut current = self
+            .shared
+            .monitor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *current != monitor {
+            *current = monitor;
+            self.shared.switched.store(true, Ordering::SeqCst);
+        }
+    }
+
     pub fn stats(&self) -> PipelineStats {
         let c = &self.shared.counters;
         PipelineStats {
@@ -287,14 +306,22 @@ fn worker_main(shared: Arc<Shared>) {
 
 fn sleep_unless_stopped(shared: &Shared, total: Duration) {
     let deadline = Instant::now() + total;
-    while Instant::now() < deadline && !shared.stop.load(Ordering::SeqCst) {
+    while Instant::now() < deadline
+        && !shared.stop.load(Ordering::SeqCst)
+        && !shared.switched.load(Ordering::SeqCst)
+    {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
 fn run_session(shared: &Shared) -> DeskResult<SessionEnd> {
     let config = &shared.config;
-    let mut capturer = Capturer::new(config.monitor)?;
+    shared.switched.store(false, Ordering::SeqCst);
+    let selected = *shared
+        .monitor
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut capturer = Capturer::new(selected)?;
     let source = capturer.size();
     let (width, height) = fit_dimensions(source.0, source.1, config.max_width, config.max_height);
     let mut settings = EncoderSettings::for_size(width, height, config.fps);
@@ -365,7 +392,7 @@ fn run_session(shared: &Shared) -> DeskResult<SessionEnd> {
         }
 
         let grab = capturer.acquire(0)?;
-        if capturer.size() != source {
+        if capturer.size() != source || shared.switched.load(Ordering::SeqCst) {
             return Ok(SessionEnd::ModeChanged);
         }
         let want_key = shared.want_keyframe.load(Ordering::SeqCst);

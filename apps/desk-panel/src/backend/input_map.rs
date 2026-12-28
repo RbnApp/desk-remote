@@ -143,6 +143,10 @@ impl InputTranslator {
                 self.wheel_px -= notches * PIXELS_PER_NOTCH;
                 self.mouse(i8::try_from(-notches).unwrap_or(0))
             }
+            InputEvent::Scan { scancode, pressed } => InputPayload::Key {
+                scancode: *scancode,
+                down: *pressed,
+            },
             InputEvent::Key { code, pressed } => InputPayload::Key {
                 scancode: scancode(code)?,
                 down: *pressed,

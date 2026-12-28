@@ -8,6 +8,7 @@ use super::{
     ViewerSession,
 };
 use desk_config::PairedPc;
+use desk_protocol::SystemAction;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -140,6 +141,7 @@ impl Backend for DemoBackend {
                         .map_or(fallback, |s| s.trim().to_string()),
                     address: None,
                     alias: None,
+                    monitor: None,
                 })
             }
             "EXPR-0000" => Err(PairError::Expired),
@@ -260,6 +262,9 @@ impl ViewerSession for DemoSession {
             } => tracing::debug!(button, pressed, x, y, "demo: mouse button"),
             InputEvent::Wheel { dy } => tracing::debug!(dy, "demo: wheel"),
             InputEvent::Key { code, pressed } => tracing::debug!(code, pressed, "demo: key"),
+            InputEvent::Scan { scancode, pressed } => {
+                tracing::debug!(scancode, pressed, "demo: grabbed key");
+            }
         }
     }
 
@@ -268,6 +273,14 @@ impl ViewerSession for DemoSession {
     }
 
     fn set_clipboard(&self, _on: bool) {}
+
+    fn select_monitor(&self, id: &str) {
+        tracing::debug!(id, "demo: select monitor");
+    }
+
+    fn system_action(&self, action: SystemAction) {
+        tracing::debug!(?action, "demo: system action");
+    }
 
     fn set_active(&self, active: bool) {
         if active {
@@ -404,6 +417,7 @@ mod tests {
             name: id.to_string(),
             address: None,
             alias: None,
+            monitor: None,
         };
         let (sink_a, frames_a, _) = counting_sink();
         let (sink_b, frames_b, _) = counting_sink();

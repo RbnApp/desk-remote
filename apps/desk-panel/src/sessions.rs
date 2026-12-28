@@ -2,6 +2,7 @@
 
 use crate::backend::{InputEvent, ViewerSession};
 use crate::idle::{evaluate, IdleVerdict};
+use desk_protocol::SystemAction;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -127,6 +128,22 @@ impl Sessions {
         }
     }
 
+    /// Asks the streaming session of `pc_id` to show another screen.
+    pub fn select_monitor(&self, pc_id: &str, id: &str) {
+        if let Some(session) = self.active_session(pc_id) {
+            self.touch(pc_id);
+            session.select_monitor(id);
+        }
+    }
+
+    /// Ctrl+Alt+Del or a lock for the streaming session of `pc_id`.
+    pub fn system_action(&self, pc_id: &str, action: SystemAction) {
+        if let Some(session) = self.active_session(pc_id) {
+            self.touch(pc_id);
+            session.system_action(action);
+        }
+    }
+
     /// Open sessions ordered by PC id.
     pub fn list(&self) -> Vec<SessionInfo> {
         let mut rows: Vec<SessionInfo> = lock(&self.map)
@@ -169,6 +186,8 @@ mod tests {
             lock(&self.log.0).push(format!("{}:key", self.name));
         }
         fn set_clipboard(&self, _on: bool) {}
+        fn select_monitor(&self, _id: &str) {}
+        fn system_action(&self, _action: SystemAction) {}
 
         fn set_active(&self, active: bool) {
             lock(&self.log.0).push(format!("{}:active={active}", self.name));

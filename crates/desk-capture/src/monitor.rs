@@ -47,6 +47,8 @@ pub struct MonitorInfo {
     pub adapter_index: u32,
     pub output_index: u32,
     pub adapter_name: String,
+    /// Windows device name of the output (`\\.\DISPLAY1`).
+    pub device_name: String,
     /// Adapter LUID packed as `(high << 32) | low`.
     pub adapter_luid: u64,
     /// PCI vendor id of the driving adapter (0x10DE NVIDIA, 0x1002 AMD, 0x8086 Intel).
@@ -109,6 +111,9 @@ pub fn list_monitors() -> DeskResult<Vec<MonitorInfo>> {
                         adapter_index,
                         output_index,
                         adapter_name: name.clone(),
+                        device_name: String::from_utf16_lossy(&out_desc.DeviceName)
+                            .trim_end_matches('\0')
+                            .to_string(),
                         adapter_luid: luid_to_u64(
                             desc.AdapterLuid.LowPart,
                             desc.AdapterLuid.HighPart,
@@ -145,6 +150,7 @@ mod tests {
             adapter_index: 0,
             output_index: index as u32,
             adapter_name: "Test GPU".to_string(),
+            device_name: format!("DISPLAY{index}"),
             adapter_luid: 1,
             vendor_id: 0x10DE,
             rect: ScreenRect {

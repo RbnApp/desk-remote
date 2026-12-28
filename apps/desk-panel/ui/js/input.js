@@ -77,7 +77,8 @@ export function attachInput(canvas, send, isActive) {
     if (!isActive()) return;
     e.preventDefault();
     if (pressed) held.add(e.code);
-    else held.delete(e.code);
+    // A release whose press was never sent (the exit chord, a released key) stays here.
+    else if (!held.delete(e.code)) return;
     send({ kind: "key", code: e.code, pressed });
   };
   canvas.addEventListener("keydown", key(true));

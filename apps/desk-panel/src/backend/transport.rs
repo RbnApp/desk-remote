@@ -11,7 +11,7 @@ use desk_config::PairedPc;
 use desk_crypto::{DeviceIdentity, TrustStore};
 use desk_error::{DeskError, DeskResult};
 use desk_paths::DeskPaths;
-use desk_protocol::{Capability, ClipboardMessage, Message, NoticeKind};
+use desk_protocol::{Capability, ClipboardMessage, Message, NoticeKind, SystemAction};
 use desk_transport::{
     is_this_pc, primary_local_ip, LanBrowser, PeerTarget, Session, SessionReader, SessionWriter,
     DEFAULT_PORT,
@@ -425,6 +425,7 @@ impl Backend for TransportBackend {
             name,
             address: Some(address),
             alias: None,
+            monitor: None,
         })
     }
 
@@ -462,6 +463,9 @@ impl Backend for TransportBackend {
             .map_err(|_| PairError::Network)?;
         let (reader, mut writer) = session.split().map_err(|_| PairError::Network)?;
         let clipboard_supported = writer.peer_capabilities().has(Capability::Clipboard);
+        sink(SessionEvent::Features {
+            system_keys: writer.peer_capabilities().has(Capability::SystemKeys),
+        });
         writer
             .send(&Message::ViewerJoin)
             .and_then(|()| writer.send(&Message::RequestKeyframe))
@@ -500,6 +504,7 @@ impl Backend for TransportBackend {
             Arc::clone(&self.inner),
             pc.id.clone(),
             token,
+            pc.monitor.clone(),
         )
         .and_then(|()| spawn_pinger(&live))
         .and_then(|()| spawn_clipboard(&live));
@@ -668,6 +673,14 @@ impl ViewerSession for Handle {
         self.0.sync_clipboard();
     }
 
+    fn select_monitor(&self, id: &str) {
+        self.0.send(&Message::SelectMonitor { id: id.to_string() });
+    }
+
+    fn system_action(&self, action: SystemAction) {
+        self.0.send(&Message::SystemAction(action));
+    }
+
     fn is_open(&self) -> bool {
         !self.0.stop.load(Ordering::Relaxed)
     }
@@ -716,6 +729,7 @@ fn spawn_reader(
     inner: Arc<Inner>,
     device_id: String,
     token: u64,
+    mut remembered_screen: Option<String>,
 ) -> DeskResult<()> {
     let live = Arc::clone(live);
     std::thread::Builder::new()
@@ -743,6 +757,15 @@ fn spawn_reader(
                         });
                     }
                     Ok(Message::Clipboard(message)) => live.receive_clipboard(message),
+                    Ok(Message::Monitors { screens, active }) => {
+                        // Once per link: ask for the screen chosen last time on this PC.
+                        if let Some(id) = remembered_screen.take() {
+                            if id != active && screens.iter().any(|s| s.id == id) {
+                                live.send(&Message::SelectMonitor { id });
+                            }
+                        }
+                        sink(SessionEvent::Monitors { screens, active });
+                    }
                     Ok(Message::Status { online, .. }) => {
                         sink(SessionEvent::Status { online });
                     }
@@ -779,6 +802,8 @@ fn notice_code(kind: NoticeKind) -> &'static str {
         NoticeKind::DisconnectedByHost => "disconnected_by_host",
         NoticeKind::ViewOnlyOn => "view_only_on",
         NoticeKind::ViewOnlyOff => "view_only_off",
+        NoticeKind::SecureAttentionBlocked => "secure_attention_blocked",
+        NoticeKind::SecureAttentionUnavailable => "secure_attention_unavailable",
     }
 }
 

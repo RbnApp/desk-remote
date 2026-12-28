@@ -23,6 +23,7 @@ mod launch;
 mod link_rate;
 mod outbox;
 pub mod role;
+mod sas;
 mod scm;
 mod self_update;
 mod startup;
