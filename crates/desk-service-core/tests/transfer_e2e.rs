@@ -694,7 +694,7 @@ mod agent {
                     landed.join(&file.rel)
                 };
                 let sent = std::fs::read(&file.path).unwrap();
-                assert_eq!(sha(&std::fs::read(at).unwrap()), sha(&sent));
+                assert!(std::fs::read(at).unwrap() == sent, "{}", file.rel);
             }
         }
         let mut panel = Panel::join(&agent.rig);
@@ -707,10 +707,7 @@ mod agent {
             .fetch(&big, &agent.rig.work.path().join("fetched"))
             .unwrap();
         println!("fetch 1 GB: {:.1} s", started.elapsed().as_secs_f64());
-        assert_eq!(
-            sha(&std::fs::read(got).unwrap()),
-            sha(&std::fs::read(&big).unwrap())
-        );
+        assert!(std::fs::read(got).unwrap() == std::fs::read(&big).unwrap());
         agent.finish();
     }
 
@@ -724,6 +721,11 @@ mod agent {
 
     impl Panel {
         fn join(rig: &Rig) -> Self {
+            Self::open(rig, &Message::ViewerJoin)
+        }
+
+        /// Pairs and opens the long-lived connection, which starts with `first`.
+        fn open(rig: &Rig, first: &Message) -> Self {
             let code = rig
                 .host
                 .hub()
@@ -735,13 +737,18 @@ mod agent {
             viewer
                 .authenticate_as_client(&identity, &mut trust, Some(&code))
                 .unwrap();
-            viewer.send(&Message::ViewerJoin).unwrap();
+            viewer.send(first).unwrap();
             Self {
                 port: rig.port,
                 identity,
                 trust,
                 viewer,
             }
+        }
+
+        /// Paired and connected, but never asked to watch anything.
+        fn without_session(rig: &Rig) -> Self {
+            Self::open(rig, &Message::Ping { ts: 0 })
         }
 
         fn connect(&mut self) -> Session {
@@ -808,11 +815,19 @@ mod agent {
         );
 
         // A panel that never opened a session has no control, so it gets nothing.
-        let mut stranger = Panel::join(&agent.rig);
-        stranger.viewer.send(&Message::ViewerLeave).unwrap();
-        until("leaving did not end access", || {
-            stranger.list(&parent).1.as_deref() == Some("not_allowed")
+        let mut stranger = Panel::without_session(&agent.rig);
+        assert_eq!(stranger.list(&parent).1.as_deref(), Some("not_allowed"));
+        assert_eq!(
+            stranger.fetch(&root, &into),
+            Err(SendError::Rejected(FileRejectReason::Denied))
+        );
+
+        // A background tab only stops the picture: its session stays, and so does access.
+        panel.viewer.send(&Message::ViewerLeave).unwrap();
+        until("the viewer never left", || {
+            agent.rig.host.hub().joined_count() == 0
         });
+        assert_eq!(panel.list(&parent).1, None);
 
         for off in [true, false] {
             if off {
@@ -828,6 +843,122 @@ mod agent {
             );
         }
         agent.finish();
+    }
+
+    /// A file connection on which something happens once the first part of the file is here.
+    struct Midway<F: FnMut()> {
+        session: Session,
+        then: Option<F>,
+    }
+
+    impl<F: FnMut()> Link for Midway<F> {
+        fn send(&mut self, msg: &Message) -> DeskResult<()> {
+            self.session.send(msg)
+        }
+
+        fn recv(&mut self, timeout: Duration) -> DeskResult<Option<Message>> {
+            let got = self.session.recv_timeout(timeout)?;
+            if matches!(got, Some(Message::FileChunk { .. })) {
+                if let Some(mut then) = self.then.take() {
+                    then();
+                }
+            }
+            Ok(got)
+        }
+    }
+
+    /// Fetches a file far larger than the socket buffers and runs `change` in the middle.
+    fn fetch_while(
+        change: impl FnOnce(&AgentRig, Panel),
+    ) -> (Result<PathBuf, SendError>, Vec<u8>, Vec<PathBuf>) {
+        let agent = start_agent(100, true);
+        let data = pattern(48 * MB as usize);
+        let source = agent.rig.file("long.bin", &data);
+        let mut panel = Panel::join(&agent.rig);
+        let parent = source.parent().unwrap().to_str().unwrap().to_string();
+        until("the viewer never got control", || {
+            panel.list(&parent).1.is_none()
+        });
+        let session = panel.connect();
+        let mut change = Some(change);
+        let mut panel = Some(panel);
+        let mut link = Midway {
+            session,
+            then: Some(|| {
+                if let (Some(change), Some(panel)) = (change.take(), panel.take()) {
+                    change(&agent, panel);
+                }
+            }),
+        };
+        let into = agent.rig.work.path().join("fetched");
+        let mut receiver = Receiver::new(into.clone(), 100);
+        let got = fetch_into(
+            &mut link,
+            &mut receiver,
+            &new_transfer_id(),
+            source.to_str().unwrap(),
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        drop(link);
+        let got_data = got.as_ref().ok().map(|p| std::fs::read(p).unwrap());
+        if let Some(got_data) = got_data {
+            assert_eq!(sha(&got_data), sha(&data));
+        }
+        let left = std::fs::read_dir(&into)
+            .map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).collect())
+            .unwrap_or_default();
+        agent.finish();
+        (got, data, left)
+    }
+
+    #[test]
+    fn a_fetch_goes_on_while_its_session_is_in_the_background() {
+        let mut kept = None;
+        let (got, _, _) = fetch_while(|agent, mut panel| {
+            panel.viewer.send(&Message::ViewerLeave).unwrap();
+            until("the viewer never left", || {
+                agent.rig.host.hub().joined_count() == 0
+            });
+            // The connection of the session stays open until the transfer is over.
+            kept = Some(panel);
+        });
+        got.unwrap();
+    }
+
+    #[test]
+    fn a_fetch_stops_when_the_permission_ends() {
+        type Change = fn(&AgentRig, &mut Panel);
+        let changes: [(&str, Change); 3] = [
+            ("view only", |a, _| a.rig.host.hub().set_view_only(true)),
+            ("setting off", |a, _| {
+                a.rig.host.hub().set_remote_files(false)
+            }),
+            ("session closed", |a, panel| {
+                let parent = a.rig.work.path().join("src");
+                let parent = parent.to_str().unwrap().to_string();
+                drop(std::mem::replace(
+                    &mut panel.viewer,
+                    connect(PeerTarget::loopback(panel.port)).unwrap(),
+                ));
+                until("closing did not end access", || {
+                    panel.list(&parent).1.as_deref() == Some("not_allowed")
+                });
+            }),
+        ];
+        for (what, change) in changes {
+            let mut kept = None;
+            let (got, _, left) = fetch_while(|agent, mut panel| {
+                change(agent, &mut panel);
+                kept = Some(panel);
+            });
+            assert_eq!(
+                got,
+                Err(SendError::Rejected(FileRejectReason::Denied)),
+                "{what}"
+            );
+            assert!(left.is_empty(), "{what}: {left:?}");
+        }
     }
 
     #[test]

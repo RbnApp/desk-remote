@@ -149,12 +149,14 @@ impl State {
     }
 
     /// Whether the panel `device_id` may look at and fetch this PC's files: the setting is on
-    /// and it has a session with control in front of the user's own, unlocked desktop.
+    /// and it has an open session with control, with the user's own desktop unlocked. A session
+    /// whose picture is paused (`ViewerLeave`, a background tab) is still open; one that never
+    /// asked to watch is not a session.
     fn remote_files_open(&self, device_id: &str, view_only: bool) -> bool {
         !(self.remote_files_off || view_only || self.session_locked || self.helper_locked)
             && self.viewers.values().any(|v| {
                 v.device_id == device_id
-                    && v.joined
+                    && v.wants_join
                     && matches!(v.consent, ViewerConsent::Granted(SessionMode::Control))
             })
     }

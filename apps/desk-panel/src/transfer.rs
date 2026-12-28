@@ -230,10 +230,13 @@ struct Meter<'a> {
     /// Raised when an attempt moved data, so the retry window starts again.
     moved: Instant,
     sent: u64,
+    /// The running attempt got as far as the file data.
+    answered: bool,
 }
 
 impl Meter<'_> {
     fn update(&mut self, p: SendProgress) {
+        self.answered = true;
         if p.sent > self.sent {
             self.moved = Instant::now();
         }
@@ -278,18 +281,30 @@ impl Job {
             last: Instant::now(),
             moved: Instant::now(),
             sent: 0,
+            answered: false,
         };
         // Once a connection worked, "cannot connect" is a drop too.
         let mut connected = false;
+        // The connection dropped and no later attempt has moved data yet.
+        let mut lost = false;
         loop {
+            meter.answered = false;
             let failure = match self.attempt(&mut meter, &mut connected) {
                 Ok(saved) => return Ok(saved),
                 Err(failure) => failure,
             };
+            lost &= !meter.answered;
+            lost |= failure.retry && failure.code != FileRejectReason::Busy.code();
             // After data has moved, "no answer" means the PC is still starting up again, not
-            // that someone ignored the question.
+            // that someone ignored the question. A fetch refused right after a drop means the
+            // viewer session is not back yet; a refusal of a running one is final.
+            let waiting_for_viewer = lost
+                && !meter.answered
+                && matches!(self.work, Work::Fetch { .. })
+                && failure.code == FileRejectReason::Denied.code();
             let retry = failure.retry
-                || (meter.sent > 0 && failure.code == FileRejectReason::NoAnswer.code());
+                || (meter.sent > 0
+                    && (waiting_for_viewer || failure.code == FileRejectReason::NoAnswer.code()));
             if !(retry && connected && meter.moved.elapsed() < RETRY_FOR) {
                 return Err(failure.code);
             }
@@ -359,6 +374,10 @@ impl Job {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "transfer_drop_tests.rs"]
+mod drop_tests;
 
 #[cfg(test)]
 mod tests {
