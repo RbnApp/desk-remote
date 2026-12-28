@@ -4,6 +4,9 @@
 //! Usage: watch_probe --host 100.x.y.z --data-dir D [--seconds 20]
 //! `D` must hold a copy of `panel_identity.key` and `trusted_hosts.dat`.
 
+// A command line diagnostic tool: its output is the point.
+#![allow(clippy::print_stdout)]
+
 use desk_crypto::{DeviceIdentity, TrustStore};
 use desk_error::{DeskError, DeskResult};
 use desk_protocol::{InputPayload, Message};
@@ -52,7 +55,8 @@ fn main() -> DeskResult<()> {
     let watch = Instant::now();
     let mut win = Instant::now();
     let mut last_ping = Instant::now();
-    let (mut frames, mut keys, mut bytes, mut max_frame, mut curs) = (0u32, 0u32, 0usize, 0usize, 0u32);
+    let (mut frames, mut keys, mut bytes, mut max_frame, mut curs) =
+        (0u32, 0u32, 0usize, 0usize, 0u32);
     let mut rtts: Vec<u64> = Vec::new();
     let mut gap_max = Duration::ZERO;
     let mut last_move = Instant::now();
@@ -70,10 +74,20 @@ fn main() -> DeskResult<()> {
             step += 0.12;
             let x = (32768.0 + 4000.0 * step.cos()) as u16;
             let y = (32768.0 + 4000.0 * step.sin()) as u16;
-            session.send(&Message::InputEvent(InputPayload::Mouse { x, y, buttons: 0, wheel: 0 }))?;
+            session.send(&Message::InputEvent(InputPayload::Mouse {
+                x,
+                y,
+                buttons: 0,
+                wheel: 0,
+            }))?;
         }
         match session.recv_timeout(Duration::from_millis(5))? {
-            Some(Message::VideoConfig { codec, width, height, fps }) => {
+            Some(Message::VideoConfig {
+                codec,
+                width,
+                height,
+                fps,
+            }) => {
                 println!("config {codec} {width}x{height} fps={fps}");
             }
             Some(Message::VideoFrame { keyframe, data, .. }) => {
