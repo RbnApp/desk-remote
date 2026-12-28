@@ -3,6 +3,7 @@
 use crate::inbox::FileInbox;
 use crate::state::{CodeInfo, Notice, Shared};
 use desk_capture::{list_monitors, CursorPos, CursorTracker, MonitorSelector, ScreenRect};
+use desk_clipboard::{SystemClipboard, Watcher};
 use desk_codec::{EncodedSink, MediaPipeline, PipelineConfig};
 use desk_config::{ConfigManager, ServiceConfig};
 use desk_error::DeskResult;
@@ -12,7 +13,7 @@ use desk_ipc::{
     AgentInfo, IpcClient, IpcConnection, IpcMessage, PeerActivityKind, TailnetState, UpdateOutcome,
 };
 use desk_paths::DeskPaths;
-use desk_protocol::{InputPayload, Message};
+use desk_protocol::{ClipboardMessage, InputPayload, Message};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -142,6 +143,8 @@ struct Session {
     /// Monitor the viewers see; the cursor is reported relative to it.
     rect: Option<ScreenRect>,
     last_cursor: Option<CursorPos>,
+    /// Never used by the secure-desktop helper, which neither polls it nor receives text.
+    clipboard: Watcher<SystemClipboard>,
 }
 
 impl Session {
@@ -167,10 +170,15 @@ impl Session {
             cursor: CursorTracker::new(),
             rect: None,
             last_cursor: None,
+            clipboard: Watcher::new(SystemClipboard),
         }
     }
 
     fn join(&mut self) {
+        // Only what the user copies while someone watches is theirs to share.
+        if self.pipeline.viewer_count() == 0 {
+            self.clipboard.skip_current();
+        }
         match primary_rect() {
             None => {
                 tracing::warn!("no monitor attached; viewer sees an offline status");
@@ -250,6 +258,18 @@ impl Session {
         }
     }
 
+    /// Offers newly copied text to the service, which decides who may receive it.
+    fn poll_clipboard(&mut self) {
+        if self.pipeline.viewer_count() == 0 || input_desktop_unavailable() {
+            return;
+        }
+        if let Some(message) = self.clipboard.poll() {
+            let _ = self
+                .conn
+                .send(&IpcMessage::Wire(Message::Clipboard(message)));
+        }
+    }
+
     fn poll_lock(&mut self) {
         if self.pipeline.viewer_count() == 0 || self.last_lock_poll.elapsed() < LOCK_POLL {
             return;
@@ -269,6 +289,11 @@ impl Session {
             IpcMessage::Wire(Message::ViewerLeave) => self.leave(),
             IpcMessage::Wire(Message::RequestKeyframe) => self.pipeline.request_keyframe(),
             IpcMessage::Wire(Message::InputEvent(payload)) => self.input(payload),
+            IpcMessage::Wire(Message::Clipboard(ClipboardMessage::Text(text))) => {
+                if !input_desktop_unavailable() {
+                    self.clipboard.apply(&text);
+                }
+            }
             IpcMessage::FileIncoming {
                 transfer_id,
                 peer_name,
@@ -374,6 +399,7 @@ fn serve(conn: IpcConnection, cfg: &ServiceConfig, inbox_dir: &Path, shared: &Sh
             }
         }
         session.poll_cursor();
+        session.poll_clipboard();
         session.poll_lock();
     };
     session.shutdown();

@@ -171,6 +171,8 @@ pub trait ViewerSession: Send + Sync {
     /// Pauses (`false`, `ViewerLeave`) or resumes (`true`, `ViewerJoin` + keyframe) the video
     /// while the link, the pairing and the input path stay open.
     fn set_active(&self, active: bool);
+    /// Shares the clipboard with this PC (`true` only for the focused tab with control on).
+    fn set_clipboard(&self, on: bool);
     /// The link is still up.
     fn is_open(&self) -> bool;
     /// Leaves the session (`ViewerLeave`).

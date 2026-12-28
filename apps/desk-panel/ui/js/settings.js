@@ -17,12 +17,15 @@ const TABS = ["appearance", "transfer", "connection", "updates"];
 /** Saves a settings patch through Rust (desk-config) and re-applies theme/language. */
 export async function saveSettings(patch) {
   S.settings = await invoke("update_settings", {
-    palette: patch.palette ?? null,
-    mode: patch.mode ?? null,
-    language: patch.language ?? null,
-    listView: patch.list_view ?? null,
-    idleMinutes: patch.idle_minutes ?? null,
-    autoUpdate: patch.auto_update ?? null,
+    patch: {
+      palette: patch.palette ?? null,
+      mode: patch.mode ?? null,
+      language: patch.language ?? null,
+      listView: patch.list_view ?? null,
+      idleMinutes: patch.idle_minutes ?? null,
+      autoUpdate: patch.auto_update ?? null,
+      sharedClipboard: patch.shared_clipboard ?? null,
+    },
   });
   if (patch.language !== undefined) await loadCatalog();
   await applyTheme();
@@ -52,6 +55,11 @@ const IDLE_CHOICES = [
 function idleSection() {
   const options = IDLE_CHOICES.map((o) => ({ v: o.v, l: t(`set.idle.${o.k}`) }));
   return `<section class="sec"><div><h2>${t("set.idle.title")}</h2><p class="hint">${t("set.idle.hint")}</p></div>${Seg("idle", t("set.idle.label"), options, S.settings.idle_minutes)}</section>`;
+}
+
+function clipboardSection() {
+  return `<section class="sec"><div><h2>${t("set.clipboard.title")}</h2><p class="hint">${t("set.clipboard.hint")}</p></div>
+    <label class="sw"><input type="checkbox" id="sharedClipboard" role="switch" ${S.settings.shared_clipboard ? "checked" : ""}><span class="tr"></span><span>${t("set.clipboard.label")}</span></label></section>`;
 }
 
 function tailscaleSection() {
@@ -96,7 +104,7 @@ function renderSettings() {
     <section class="sec"><div><h2>${t("set.mode.title")}</h2><p class="hint">${t("set.mode.hint")}</p></div>${Seg("mode", t("set.mode.title"), modes, S.settings.mode)}</section>
     <section class="sec"><div><h2>${t("set.lang.title")}</h2><p class="hint">${t("set.lang.hint")}</p></div>${Seg("lang", t("set.lang.title"), langs, S.settings.language)}</section>`,
     transfer: transferSettings,
-    connection: () => idleSection() + tailscaleSection(),
+    connection: () => idleSection() + clipboardSection() + tailscaleSection(),
     updates: updateSettings,
   };
   const tabs = TABS.map(

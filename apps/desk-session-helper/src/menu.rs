@@ -12,19 +12,12 @@ use crate::ui::{shared, wide};
 use desk_i18n::t;
 use desk_ipc::{AgentInfo, IpcMessage, PairedPeerInfo, TailnetState};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HANDLE, HWND, POINT};
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MessageBoxW, SetForegroundWindow,
     TrackPopupMenu, IDYES, MB_ICONQUESTION, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON,
 };
-
-/// Clipboard format id of UTF-16 text (`CF_UNICODETEXT`).
-const CF_UNICODETEXT: u32 = 13;
 
 const ID_COPY_NAME: usize = 1;
 const ID_COPY_LOCAL: usize = 2;
@@ -112,32 +105,6 @@ pub fn open_browser(url: &str) {
             PCWSTR::null(),
             windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
         );
-    }
-}
-
-/// Puts `text` on the clipboard as Unicode text.
-fn copy_to_clipboard(owner: HWND, text: &str) {
-    let data = wide(text);
-    let bytes = data.len() * std::mem::size_of::<u16>();
-    // SAFETY: the clipboard is opened and closed on this thread; the global block is sized
-    // for exactly `data`, filled while locked and handed over to the system on success.
-    unsafe {
-        if let Err(e) = OpenClipboard(Some(owner)) {
-            tracing::warn!(error = %e, "clipboard cannot be opened");
-            return;
-        }
-        let _ = EmptyClipboard();
-        if let Ok(block) = GlobalAlloc(GMEM_MOVEABLE, bytes) {
-            let target = GlobalLock(block).cast::<u16>();
-            if target.is_null() {
-                tracing::warn!("clipboard block cannot be locked");
-            } else {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
-                let _ = GlobalUnlock(block);
-                let _ = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(block.0)));
-            }
-        }
-        let _ = CloseClipboard();
     }
 }
 
@@ -301,12 +268,12 @@ fn run(hwnd: HWND, picked: usize, info: Option<&AgentInfo>) {
     match picked {
         ID_COPY_NAME => {
             if let Some(i) = info {
-                copy_to_clipboard(hwnd, &i.pc_name);
+                desk_clipboard::write_text(&i.pc_name);
             }
         }
         ID_COPY_LOCAL => {
             if let Some((i, ip)) = info.and_then(|i| i.local_ip.as_deref().map(|ip| (i, ip))) {
-                copy_to_clipboard(hwnd, &endpoint(ip, i.port));
+                desk_clipboard::write_text(&endpoint(ip, i.port));
             }
         }
         ID_COPY_TAILNET => {
@@ -316,7 +283,7 @@ fn run(hwnd: HWND, picked: usize, info: Option<&AgentInfo>) {
                         open_browser(url);
                     }
                 } else if let Some((_, ip)) = tailnet_ip(i).map(|ip| (i, ip)) {
-                    copy_to_clipboard(hwnd, &endpoint(ip, i.port));
+                    desk_clipboard::write_text(&endpoint(ip, i.port));
                 }
             }
         }

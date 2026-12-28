@@ -141,6 +141,8 @@ pub enum Message {
     /// Panel -> agent: "remove my pairing" — the agent forgets the sending panel's device
     /// (DAPP-104 M-03). Only ever acts on the authenticated sender, never on another device.
     Unpair,
+    /// Shared text clipboard. Only for peers with [`Capability::Clipboard`].
+    Clipboard(ClipboardMessage),
 }
 
 /// Largest payload of one [`Message::FileChunk`] (256 KiB).
@@ -176,6 +178,15 @@ impl FileRejectReason {
 }
 
 impl Message {
+    /// The optional feature a peer must have announced to receive this message.
+    #[must_use]
+    pub fn required_capability(&self) -> Option<Capability> {
+        match self {
+            Self::Clipboard(_) => Some(Capability::Clipboard),
+            _ => None,
+        }
+    }
+
     /// The transfer a file message belongs to; `None` for every other message.
     #[must_use]
     pub fn transfer_id(&self) -> Option<&str> {
@@ -203,6 +214,34 @@ pub enum NoticeKind {
     ViewOnlyOff,
 }
 
+/// Serializes one value into a frame payload.
+fn to_payload<T: Serialize>(value: &T) -> DeskResult<Vec<u8>> {
+    postcard::to_stdvec(value)
+        .map_err(|e| DeskError::Protocol(format!("Failed to serialize message: {e}")))
+}
+
+/// Puts magic, length and checksum in front of a payload.
+fn frame(payload: Vec<u8>) -> DeskResult<Vec<u8>> {
+    if payload.len() > MAX_FRAME_PAYLOAD_SIZE {
+        return Err(DeskError::Protocol(format!(
+            "Payload size {} exceeds limit of {} bytes",
+            payload.len(),
+            MAX_FRAME_PAYLOAD_SIZE
+        )));
+    }
+
+    let checksum = crc32(&payload);
+    let len_u32 = u32::try_from(payload.len())
+        .map_err(|_| DeskError::Protocol("Payload length overflow".to_string()))?;
+
+    let mut frame = Vec::with_capacity(12 + payload.len());
+    frame.extend_from_slice(&FRAME_MAGIC);
+    frame.extend_from_slice(&len_u32.to_be_bytes());
+    frame.extend_from_slice(&checksum.to_be_bytes());
+    frame.extend_from_slice(&payload);
+    Ok(frame)
+}
+
 /// Length-delimited and CRC32-validated framing codec.
 ///
 /// Frame layout on wire:
@@ -214,35 +253,99 @@ pub enum NoticeKind {
 #[derive(Debug, Default, Clone)]
 pub struct FrameCodec;
 
+/// Largest clipboard text that is shared, in bytes of UTF-8. Longer text is not sent.
+pub const CLIPBOARD_TEXT_MAX: usize = 1024 * 1024;
+
+/// Content of a [`Message::Clipboard`].
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ClipboardMessage {
+    /// Panel -> agent: whether this session takes part (setting on and tab in front).
+    Share(bool),
+    /// New clipboard text of the sending side.
+    Text(String),
+    /// Agent -> panel: the text copied on the agent PC exceeds [`CLIPBOARD_TEXT_MAX`].
+    TooLarge,
+}
+
+/// Clipboard content must never reach a log, so only the length is printed.
+impl std::fmt::Debug for ClipboardMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Share(on) => write!(f, "Share({on})"),
+            Self::Text(text) => write!(f, "Text({} bytes)", text.len()),
+            Self::TooLarge => f.write_str("TooLarge"),
+        }
+    }
+}
+
+/// An optional protocol feature. Peers announce what they understand behind their `Hello`
+/// (see [`FrameCodec::encode`]); a message that needs a feature is never sent to a peer that
+/// did not announce it, because an unknown message ends an older peer's session.
+///
+/// A new feature is one bit here, one arm in [`Message::required_capability`], and new
+/// [`Message`] variants appended at the end of the enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Capability {
+    Clipboard = 1,
+}
+
+/// A set of [`Capability`] bits. The default (empty) is what an older peer has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Capabilities(u32);
+
+impl Capabilities {
+    /// Everything this build understands.
+    #[must_use]
+    pub const fn ours() -> Self {
+        Self(Capability::Clipboard as u32)
+    }
+
+    #[must_use]
+    pub const fn has(self, capability: Capability) -> bool {
+        self.0 & capability as u32 != 0
+    }
+
+    /// Whether `msg` may be sent to a peer with this set.
+    #[must_use]
+    pub fn allows(self, msg: &Message) -> bool {
+        msg.required_capability().map_or(true, |c| self.has(c))
+    }
+
+    /// The set announced in a `Hello` payload; empty for an older peer (no trailing bytes).
+    #[must_use]
+    fn from_hello_payload(payload: &[u8]) -> Self {
+        postcard::take_from_bytes::<Message>(payload)
+            .ok()
+            .filter(|(msg, _)| matches!(msg, Message::Hello { .. }))
+            .and_then(|(_, rest)| postcard::from_bytes::<u32>(rest).ok())
+            .map_or_else(Self::default, Self)
+    }
+}
+
 impl FrameCodec {
     /// Encodes a [`Message`] into a framed byte buffer.
+    ///
+    /// A `Hello` carries this build's [`Capabilities`] behind the message: an older decoder
+    /// ignores trailing bytes, so the handshake stays unchanged for it.
     pub fn encode(msg: &Message) -> DeskResult<Vec<u8>> {
-        Self::encode_value(msg)
+        let mut payload = to_payload(msg)?;
+        if matches!(msg, Message::Hello { .. }) {
+            payload.extend(to_payload(&Capabilities::ours().0)?);
+        }
+        frame(payload)
     }
 
     /// Encodes any serde value (for example the IPC message enum) with the same frame layout.
     pub fn encode_value<T: Serialize>(msg: &T) -> DeskResult<Vec<u8>> {
-        let payload = postcard::to_stdvec(msg)
-            .map_err(|e| DeskError::Protocol(format!("Failed to serialize message: {e}")))?;
+        frame(to_payload(msg)?)
+    }
 
-        if payload.len() > MAX_FRAME_PAYLOAD_SIZE {
-            return Err(DeskError::Protocol(format!(
-                "Payload size {} exceeds limit of {} bytes",
-                payload.len(),
-                MAX_FRAME_PAYLOAD_SIZE
-            )));
-        }
-
-        let checksum = crc32(&payload);
-        let len_u32 = u32::try_from(payload.len())
-            .map_err(|_| DeskError::Protocol("Payload length overflow".to_string()))?;
-
-        let mut frame = Vec::with_capacity(12 + payload.len());
-        frame.extend_from_slice(&FRAME_MAGIC);
-        frame.extend_from_slice(&len_u32.to_be_bytes());
-        frame.extend_from_slice(&checksum.to_be_bytes());
-        frame.extend_from_slice(&payload);
-        Ok(frame)
+    /// The [`Capabilities`] announced by the first frame in `buf`, if that frame is a `Hello`.
+    #[must_use]
+    pub fn hello_capabilities(buf: &[u8], consumed: usize) -> Capabilities {
+        buf.get(12..consumed)
+            .map_or_else(Capabilities::default, Capabilities::from_hello_payload)
     }
 
     /// Attempts to decode one [`Message`] from a continuous byte buffer.

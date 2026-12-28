@@ -19,7 +19,9 @@ use desk_crypto::{
     PairingManager, TrustStore, KEY_LEN, NOISE_MAX_MESSAGE, NOISE_MAX_PLAINTEXT,
 };
 use desk_error::{DeskError, DeskResult};
-use desk_protocol::{FrameCodec, Message, MAX_NETWORK_FRAME_PAYLOAD_SIZE, PROTOCOL_VERSION};
+use desk_protocol::{
+    Capabilities, FrameCodec, Message, MAX_NETWORK_FRAME_PAYLOAD_SIZE, PROTOCOL_VERSION,
+};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Mutex, MutexGuard};
@@ -61,6 +63,8 @@ pub struct Session {
     pub(crate) plain_buf: Vec<u8>,
     pub(crate) peer_key: Option<[u8; KEY_LEN]>,
     pub(crate) peer_name: Option<String>,
+    /// Optional features the peer announced in its `Hello`; empty for an older peer.
+    pub(crate) peer_capabilities: Capabilities,
     /// Slot of the accepting listener's connection limit (server side only).
     pub(crate) live_slot: Option<crate::listener::LiveSlot>,
 }
@@ -84,6 +88,7 @@ impl Session {
             plain_buf: Vec::with_capacity(64 * 1024),
             peer_key: None,
             peer_name: None,
+            peer_capabilities: Capabilities::default(),
             live_slot: None,
         })
     }
@@ -147,7 +152,17 @@ impl Session {
     /// Next complete message already buffered, if any. A frame announcing more than
     /// [`MAX_NETWORK_FRAME_PAYLOAD_SIZE`] is refused at its header, so `plain_buf` stays bounded.
     pub(crate) fn decode_buffered(&mut self) -> DeskResult<Option<(Message, usize)>> {
-        FrameCodec::decode_limited(&self.plain_buf, MAX_NETWORK_FRAME_PAYLOAD_SIZE)
+        let decoded = FrameCodec::decode_limited(&self.plain_buf, MAX_NETWORK_FRAME_PAYLOAD_SIZE)?;
+        if let Some((Message::Hello { .. }, used)) = &decoded {
+            self.peer_capabilities = FrameCodec::hello_capabilities(&self.plain_buf, *used);
+        }
+        Ok(decoded)
+    }
+
+    /// Optional features of the peer (after a successful handshake).
+    #[must_use]
+    pub fn peer_capabilities(&self) -> Capabilities {
+        self.peer_capabilities
     }
 
     pub(crate) fn read_raw(&mut self) -> DeskResult<Vec<u8>> {
@@ -178,7 +193,12 @@ impl Session {
     // ---- application messages ----
 
     /// Sends a protocol message; fails before authentication completed.
+    ///
+    /// A message the peer cannot understand is dropped here (see [`Capabilities`]).
     pub fn send(&mut self, msg: &Message) -> DeskResult<()> {
+        if !self.peer_capabilities.allows(msg) {
+            return Ok(());
+        }
         let transport = self
             .transport
             .as_mut()

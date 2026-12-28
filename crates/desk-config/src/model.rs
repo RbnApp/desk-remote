@@ -121,6 +121,8 @@ pub struct PanelConfig {
     pub idle_minutes: u32,
     /// Look for a new panel version at start and install it by itself (the Updates tab switch).
     pub auto_update: bool,
+    /// Text copied here or on the watched PC is available on both ("Shared clipboard").
+    pub shared_clipboard: bool,
     /// Replaces the GitHub "latest release" feed the panel updates from (a URL that returns the
     /// same JSON). For tests against a local release source; `None` in production.
     pub update_feed_url: Option<String>,
@@ -144,6 +146,7 @@ impl Default for PanelConfig {
             max_upload_mb: DEFAULT_MAX_UPLOAD_MB,
             idle_minutes: DEFAULT_IDLE_MINUTES,
             auto_update: true,
+            shared_clipboard: true,
             update_feed_url: None,
             window: None,
             paired_pcs: Vec::new(),
@@ -202,6 +205,8 @@ pub struct ServiceConfig {
     /// Look for a new agent version by itself and install it (the Settings > Updates switch).
     /// The manual check works either way.
     pub auto_update: bool,
+    /// Panels may exchange copied text with this PC ("Shared clipboard").
+    pub shared_clipboard: bool,
 }
 
 impl Default for ServiceConfig {
@@ -221,6 +226,7 @@ impl Default for ServiceConfig {
             update_feed_url: None,
             device_name: String::new(),
             auto_update: true,
+            shared_clipboard: true,
         }
     }
 }

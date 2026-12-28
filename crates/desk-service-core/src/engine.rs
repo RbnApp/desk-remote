@@ -187,7 +187,7 @@ fn bridge(
             }
             Message::Ping { ts } => session.send(&Message::Pong { ts })?,
 
-            m @ (Message::InputEvent(_) | Message::RequestKeyframe) => {
+            m @ (Message::InputEvent(_) | Message::RequestKeyframe | Message::Clipboard(_)) => {
                 hub.forward_from_viewer(id, m)
             }
             _ => {}

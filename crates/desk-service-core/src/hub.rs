@@ -10,7 +10,7 @@ use desk_crypto::{DeviceIdentity, PairingManager, PAIRING_CODE_TTL};
 use desk_ipc::{
     IpcConnection, IpcMessage, PairedPeerInfo, PeerActivityKind, ServiceStart, SettingChange,
 };
-use desk_protocol::{Message, NoticeKind};
+use desk_protocol::{ClipboardMessage, Message, NoticeKind, CLIPBOARD_TEXT_MAX};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,6 +70,8 @@ struct Viewer {
     peer_name: String,
     fingerprint: String,
     request_id: Option<String>,
+    /// The panel takes part in the shared clipboard right now (its setting and focused tab).
+    shares_clipboard: bool,
 }
 
 #[derive(Default)]
@@ -81,6 +83,8 @@ struct State {
     last_config: Option<Message>,
     /// Settings > Security: remote access ends while the screen is locked (nobody at the PC).
     deny_unattended: bool,
+    /// Settings > Security "Shared clipboard" is off (inverted so the default is on).
+    clipboard_off: bool,
     session_locked: bool,
     helper_locked: bool,
     no_display: bool,
@@ -109,6 +113,15 @@ impl State {
     /// The secure-desktop helper is the one the viewers watch and drive.
     fn secure_active(&self) -> bool {
         self.secure.is_some() && self.secure_wanted()
+    }
+
+    /// Whether copied text may move between this PC and `viewer`: the setting is on, the
+    /// session is in front with control, and the user's own desktop is the one in use.
+    fn clipboard_open(&self, viewer: &Viewer, view_only: bool) -> bool {
+        !(self.clipboard_off || view_only || self.session_locked || self.helper_locked)
+            && viewer.joined
+            && viewer.shares_clipboard
+            && matches!(viewer.consent, ViewerConsent::Granted(SessionMode::Control))
     }
 
     /// Link that carries picture and input right now.
@@ -279,6 +292,62 @@ impl Hub {
         self.update_availability(|st| st.deny_unattended = !allow);
     }
 
+    /// Applies Settings > Security "Shared clipboard".
+    pub fn set_shared_clipboard(&self, on: bool) {
+        lock(&self.state).clipboard_off = !on;
+    }
+
+    /// A panel's clipboard message: its opt in or out, or text for this PC's clipboard. Text
+    /// only ever goes to the user helper, never to the secure-desktop one.
+    fn clipboard_from_viewer(&self, id: ViewerId, message: ClipboardMessage) {
+        let view_only = self.control.view_only();
+        let helper = {
+            let mut st = lock(&self.state);
+            if let ClipboardMessage::Share(on) = message {
+                if let Some(viewer) = st.viewers.get_mut(&id) {
+                    viewer.shares_clipboard = on;
+                }
+                return;
+            }
+            let open = st
+                .viewers
+                .get(&id)
+                .is_some_and(|v| st.clipboard_open(v, view_only));
+            st.helper.as_ref().filter(|_| open).map(|(_, c)| c.clone())
+        };
+        let ClipboardMessage::Text(text) = &message else {
+            return;
+        };
+        if text.len() > CLIPBOARD_TEXT_MAX {
+            return;
+        }
+        if let Some(conn) = helper {
+            tracing::debug!(bytes = text.len(), "clipboard: panel to PC");
+            let _ = conn.send(&IpcMessage::Wire(Message::Clipboard(message)));
+        }
+    }
+
+    /// The user copied something on this PC: to every panel that shares right now.
+    fn clipboard_from_helper(&self, message: ClipboardMessage) {
+        if matches!(message, ClipboardMessage::Share(_)) {
+            return;
+        }
+        if let ClipboardMessage::Text(text) = &message {
+            if text.len() > CLIPBOARD_TEXT_MAX {
+                return;
+            }
+            tracing::debug!(bytes = text.len(), "clipboard: PC to panel");
+        }
+        let view_only = self.control.view_only();
+        let st = lock(&self.state);
+        let wire = Message::Clipboard(message);
+        for viewer in st.viewers.values() {
+            if st.clipboard_open(viewer, view_only) && viewer.tx.try_send(wire.clone()).is_err() {
+                tracing::debug!("clipboard update dropped for a slow panel");
+            }
+        }
+    }
+
     pub fn set_update_handler(&self, handler: Option<UpdateHandler>) {
         *lock(&self.update_handler) = handler;
     }
@@ -442,6 +511,7 @@ impl Hub {
                 peer_name,
                 fingerprint,
                 request_id: req_id,
+                shares_clipboard: false,
             },
         );
         drop(st);
@@ -738,6 +808,10 @@ impl Hub {
     /// Forwards viewer input / keyframe requests to the helper. Ignored unless the viewer
     /// has joined and consent allows input, so a merely paired panel or view-only viewer cannot drive the PC.
     pub fn forward_from_viewer(&self, id: ViewerId, msg: Message) {
+        if let Message::Clipboard(message) = msg {
+            self.clipboard_from_viewer(id, message);
+            return;
+        }
         let (helper, allow_input) = {
             let st = lock(&self.state);
             match st.viewers.get(&id) {
@@ -891,6 +965,7 @@ impl Hub {
             info.settings.allow_unattended = !lock(&self.state).deny_unattended;
             info.settings.max_upload_mb = self.transfers.max_upload_mb();
             info.settings.service_start = crate::scm::start_type();
+            info.settings.shared_clipboard = !lock(&self.state).clipboard_off;
             let _ = conn.send(&IpcMessage::AgentInfo(info));
         }
     }
@@ -981,6 +1056,11 @@ impl Hub {
             self.change_setting(&change);
             return;
         }
+        // Like settings, clipboard text is accepted from the signed-in user's helper only.
+        if let IpcMessage::Wire(Message::Clipboard(message)) = msg {
+            self.clipboard_from_helper(message);
+            return;
+        }
         self.on_helper_message(msg);
     }
 
@@ -1010,6 +1090,10 @@ impl Hub {
                     self.transfers.set_max_upload_mb(*mb);
                 }
                 ok
+            }
+            SettingChange::SharedClipboard(on) => {
+                self.set_shared_clipboard(*on);
+                true
             }
             SettingChange::ServiceStart(start) => {
                 *start != ServiceStart::NotInstalled && self.control.service_mode()
@@ -1081,7 +1165,7 @@ impl Hub {
             IpcMessage::HelperHello { session_id, pid } => {
                 tracing::info!(session_id, pid, "helper hello");
             }
-            other => tracing::debug!(?other, "ignored helper message"),
+            other => tracing::debug!(kind = other.kind(), "ignored helper message"),
         }
     }
 
@@ -1459,6 +1543,83 @@ mod tests {
             out.push(m);
         }
         out
+    }
+
+    fn copied(text: &str) -> Message {
+        Message::Clipboard(ClipboardMessage::Text(text.to_string()))
+    }
+
+    /// Whether text copied on either side currently reaches the other one.
+    fn clipboard_moves(
+        hub: &Hub,
+        id: ViewerId,
+        rx: &Receiver<Message>,
+        helper: &IpcConnection,
+    ) -> (bool, bool) {
+        let _ = drain(helper);
+        while rx.try_recv().is_ok() {}
+        hub.forward_from_viewer(id, copied("panel text"));
+        hub.on_user_helper_message(IpcMessage::Wire(copied("pc text")));
+        let to_pc = drain(helper).contains(&IpcMessage::Wire(copied("panel text")));
+        let to_panel = std::iter::from_fn(|| rx.try_recv().ok()).any(|m| m == copied("pc text"));
+        (to_pc, to_panel)
+    }
+
+    #[test]
+    fn clipboard_text_moves_only_while_every_rule_allows_it() -> DeskResult<()> {
+        let (hub, id, rx, helper) = hub_with_helper()?;
+        let share = |on| Message::Clipboard(ClipboardMessage::Share(on));
+        let open = (true, true);
+        let closed = (false, false);
+        assert_eq!(clipboard_moves(&hub, id, &rx, &helper), closed, "not asked");
+        hub.forward_from_viewer(id, share(true));
+        assert_eq!(clipboard_moves(&hub, id, &rx, &helper), open);
+
+        hub.set_view_only(true);
+        assert_eq!(clipboard_moves(&hub, id, &rx, &helper), closed, "view only");
+        hub.set_view_only(false);
+        hub.set_shared_clipboard(false);
+        assert_eq!(
+            clipboard_moves(&hub, id, &rx, &helper),
+            closed,
+            "setting off"
+        );
+        hub.set_shared_clipboard(true);
+        hub.on_helper_message(IpcMessage::DesktopLocked { locked: true });
+        assert_eq!(
+            clipboard_moves(&hub, id, &rx, &helper),
+            closed,
+            "secure desktop"
+        );
+        hub.on_helper_message(IpcMessage::DesktopLocked { locked: false });
+        hub.set_session_locked(true);
+        assert_eq!(clipboard_moves(&hub, id, &rx, &helper), closed, "locked");
+        hub.set_session_locked(false);
+        hub.viewer_leave(id);
+        assert_eq!(
+            clipboard_moves(&hub, id, &rx, &helper),
+            closed,
+            "background tab"
+        );
+        hub.viewer_join(id);
+        assert_eq!(clipboard_moves(&hub, id, &rx, &helper), open);
+        hub.forward_from_viewer(id, share(false));
+        assert_eq!(clipboard_moves(&hub, id, &rx, &helper), closed, "opted out");
+        Ok(())
+    }
+
+    #[test]
+    fn clipboard_text_over_the_limit_is_not_relayed() -> DeskResult<()> {
+        let (hub, id, rx, helper) = hub_with_helper()?;
+        hub.forward_from_viewer(id, Message::Clipboard(ClipboardMessage::Share(true)));
+        let _ = drain(&helper);
+        while rx.try_recv().is_ok() {}
+        let big = "x".repeat(CLIPBOARD_TEXT_MAX + 1);
+        hub.forward_from_viewer(id, copied(&big));
+        hub.on_user_helper_message(IpcMessage::Wire(copied(&big)));
+        assert!(drain(&helper).is_empty());
+        assert!(rx.try_recv().is_err());
+        Ok(())
     }
 
     #[test]

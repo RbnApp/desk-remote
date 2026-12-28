@@ -121,6 +121,7 @@ fn settings_saver(path: PathBuf) -> impl Fn(&SettingChange) -> bool {
             SettingChange::AutoUpdate(on) => cfg.auto_update = *on,
             SettingChange::AllowUnattended(on) => cfg.allow_unattended = *on,
             SettingChange::MaxUploadMb(mb) => cfg.max_upload_mb = *mb,
+            SettingChange::SharedClipboard(on) => cfg.shared_clipboard = *on,
             SettingChange::ServiceStart(_) => {}
         });
         if let Err(e) = &saved {
@@ -166,6 +167,7 @@ impl ServiceHost {
         hub.control()
             .set_service_mode(opts.mode == LaunchMode::SystemService);
         hub.set_allow_unattended(svc.allow_unattended);
+        hub.set_shared_clipboard(svc.shared_clipboard);
         hub.set_settings_handler(Some(Arc::new(settings_saver(paths.service_config_path()))));
         hub.transfers().set_received_dir(paths.received_files_dir());
 

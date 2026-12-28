@@ -88,34 +88,45 @@ pub fn get_settings(state: State<'_, AppState>) -> PanelConfig {
     lock(&state.config).clone()
 }
 
-#[tauri::command]
-pub fn update_settings(
-    state: State<'_, AppState>,
+/// The settings one change may carry; absent fields stay as they are.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPatch {
     palette: Option<String>,
     mode: Option<String>,
     language: Option<String>,
     list_view: Option<String>,
     idle_minutes: Option<u32>,
     auto_update: Option<bool>,
+    shared_clipboard: Option<bool>,
+}
+
+#[tauri::command]
+pub fn update_settings(
+    state: State<'_, AppState>,
+    patch: SettingsPatch,
 ) -> Result<PanelConfig, String> {
     let mut cfg = lock(&state.config);
-    if let Some(v) = palette {
+    if let Some(v) = patch.palette {
         cfg.palette = v;
     }
-    if let Some(v) = mode {
+    if let Some(v) = patch.mode {
         cfg.mode = v;
     }
-    if let Some(v) = language {
+    if let Some(v) = patch.language {
         cfg.language = v;
     }
-    if let Some(v) = list_view {
+    if let Some(v) = patch.list_view {
         cfg.list_view = v;
     }
-    if let Some(v) = idle_minutes {
+    if let Some(v) = patch.idle_minutes {
         cfg.idle_minutes = v;
     }
-    if let Some(v) = auto_update {
+    if let Some(v) = patch.auto_update {
         cfg.auto_update = v;
+    }
+    if let Some(v) = patch.shared_clipboard {
+        cfg.shared_clipboard = v;
     }
     cfg.sanitize();
     ConfigManager::save(&state.config_path, &*cfg).map_err(|e| e.to_string())?;
@@ -380,6 +391,14 @@ pub fn viewer_set_active(
     } else {
         Err("no_session".to_string())
     }
+}
+
+/// The viewer asks to share the clipboard with `pc_id` (focused tab with control on). The
+/// "Shared clipboard" setting has the last word.
+#[tauri::command]
+pub fn viewer_set_clipboard(state: State<'_, AppState>, pc_id: String, on: bool) {
+    let on = on && lock(&state.config).shared_clipboard;
+    state.sessions.set_clipboard(&pc_id, on);
 }
 
 /// Idle verdict of one session (the viewer polls it): `active`, `warn` with `secs_left`, or

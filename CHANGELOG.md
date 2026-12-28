@@ -3,6 +3,12 @@
 The section that matches `VERSION` becomes the GitHub Release notes (`## X.Y.Z`). Versions are bumped
 only when the owner asks for a build. See [release flow](docs/architecture/release.md).
 
+## Unreleased
+
+**New**
+- Shared clipboard: text copied on the panel or on the controlled PC is available on both (up to 1 MiB). It works only for the focused tab with control on, never in view-only mode or on the lock/UAC screen, and skips content that password managers keep out of clipboard history. "Shared clipboard" can be turned off in the panel and in the agent's Settings window.
+- Releases announce which optional messages they understand, so a panel and an agent of different releases stay connected.
+
 ## 0.1.2
 
 **New**

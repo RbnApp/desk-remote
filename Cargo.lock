@@ -847,6 +847,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "desk-clipboard"
+version = "0.1.2"
+dependencies = [
+ "desk-protocol",
+ "windows",
+]
+
+[[package]]
 name = "desk-codec"
 version = "0.1.2"
 dependencies = [
@@ -955,6 +963,7 @@ dependencies = [
 name = "desk-panel"
 version = "0.1.2"
 dependencies = [
+ "desk-clipboard",
  "desk-config",
  "desk-crypto",
  "desk-error",
@@ -1064,6 +1073,7 @@ name = "desk-session-helper"
 version = "0.1.2"
 dependencies = [
  "desk-capture",
+ "desk-clipboard",
  "desk-codec",
  "desk-config",
  "desk-error",

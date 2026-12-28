@@ -230,7 +230,9 @@
       "control": "Kontrol açıldı — fare ve klavye uzak PC'ye gidiyor",
       "viewonly": "Yalnız izleme moduna dönüldü",
       "host_viewonly_on": "{name} kontrolü kapattı — yalnız izleme",
-      "host_viewonly_off": "Kontrole yeniden izin verildi"
+      "host_viewonly_off": "Kontrole yeniden izin verildi",
+      "clipboard_too_large": "Kopyalanan metin 1 MB sınırını aşıyor, gönderilmedi",
+      "clipboard_too_large_remote": "Uzak PC'de kopyalanan metin 1 MB sınırını aşıyor, gönderilmedi"
     },
     "screen_unavailable": {
       "title": "Ekran şu an kullanılamıyor",
@@ -328,6 +330,11 @@
       "peers_online": "Çevrimiçi cihazlar",
       "peers": "Toplam cihaz",
       "address": "Tailscale adresi"
+    },
+    "clipboard": {
+      "title": "Ortak pano",
+      "hint": "Burada ya da kontrol edilen PC'de kopyaladığın metin iki tarafta da kullanılabilir. Yalnız kontrol açıkken ve odaktaki sekmede çalışır.",
+      "label": "Kopyalanan metni paylaş"
     },
     "idle": {
       "title": "Boştaki bağlantıları kapat",
@@ -437,6 +444,8 @@
     "view_only_hint": "Paneller ekranı görür ama yazamaz ve tıklayamaz.",
     "upload_limit": "Kabul edilen en büyük dosya (MB)",
     "upload_limit_hint": "Bundan büyük dosyalar reddedilir.",
+    "shared_clipboard": "Ortak pano",
+    "shared_clipboard_hint": "Burada ya da bağlı panelde kopyalanan metin iki tarafta da kullanılabilir",
     "upload_limit_range": "{min} ile {max} arasında bir sayı girin.",
     "remove": "Kaldır"
   },

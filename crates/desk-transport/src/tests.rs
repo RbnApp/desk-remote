@@ -5,6 +5,7 @@
 
 use super::*;
 use desk_crypto::{DeviceIdentity, PairingManager, TrustStore};
+use desk_protocol::Capability;
 use desk_protocol::Message;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -612,5 +613,23 @@ fn recv_timeout_restores_the_sessions_own_idle_timeout() -> DeskResult<()> {
     assert!(s.recv_timeout(Duration::from_millis(30))?.is_none());
     // ... and the owner's 8 s idle limit is back, not the 30 s default (DAPP-105 M1).
     assert_eq!(s.stream.read_timeout().map_err(DeskError::Io)?, Some(idle));
+    Ok(())
+}
+
+/// Both ends learn from the hellos which optional messages the other one understands.
+#[test]
+fn both_sides_learn_the_peer_capabilities() -> DeskResult<()> {
+    let (host_id, panel_id, mgr, mut panel_trust) = pair_once()?;
+    let (listener, addr) = local_listener()?;
+    let host = thread::spawn(move || -> DeskResult<bool> {
+        let mgr = Mutex::new(mgr);
+        let mut session = listener.accept()?;
+        session.authenticate_as_host(&mgr, &host_id)?;
+        Ok(session.peer_capabilities().has(Capability::Clipboard))
+    });
+    let mut session = connect(PeerTarget::Lan(addr))?;
+    session.authenticate_as_client(&panel_id, &mut panel_trust, None)?;
+    assert!(session.peer_capabilities().has(Capability::Clipboard));
+    assert!(join(host)??);
     Ok(())
 }

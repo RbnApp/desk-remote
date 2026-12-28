@@ -241,6 +241,8 @@ impl ViewerSession for DemoSession {
         tracing::debug!("demo session keyframe request (the sample loops on keyframes anyway)");
     }
 
+    fn set_clipboard(&self, _on: bool) {}
+
     fn set_active(&self, active: bool) {
         if active {
             self.flags.restart.store(true, Ordering::Relaxed);

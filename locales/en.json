@@ -230,7 +230,9 @@
       "control": "Control on — mouse and keyboard now go to the remote PC",
       "viewonly": "Back to view-only mode",
       "host_viewonly_on": "{name} turned control off — watch only",
-      "host_viewonly_off": "Control is allowed again"
+      "host_viewonly_off": "Control is allowed again",
+      "clipboard_too_large": "Copied text is over 1 MB and was not sent",
+      "clipboard_too_large_remote": "The text copied on the remote PC is over 1 MB and was not sent"
     },
     "screen_unavailable": {
       "title": "Screen is currently unavailable",
@@ -328,6 +330,11 @@
       "peers_online": "Devices online",
       "peers": "Total devices",
       "address": "Tailscale address"
+    },
+    "clipboard": {
+      "title": "Shared clipboard",
+      "hint": "Text you copy here or on the controlled PC is available on both. Works while control is on, only with the tab in focus.",
+      "label": "Share copied text"
     },
     "idle": {
       "title": "Close idle connections",
@@ -437,6 +444,8 @@
     "view_only_hint": "Panels can see the screen but cannot type or click.",
     "upload_limit": "Largest file accepted (MB)",
     "upload_limit_hint": "Files bigger than this are refused.",
+    "shared_clipboard": "Shared clipboard",
+    "shared_clipboard_hint": "Text copied here or on the connected panel is available on both",
     "upload_limit_range": "Enter a number from {min} to {max}.",
     "remove": "Remove"
   },
