@@ -426,6 +426,7 @@ impl Backend for TransportBackend {
             address: Some(address),
             alias: None,
             monitor: None,
+            ..PairedPc::default()
         })
     }
 

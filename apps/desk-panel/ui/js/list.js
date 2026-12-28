@@ -1,7 +1,8 @@
 // PC list screen: cards or rows, status filter, search, empty/error/loading states.
 
-import { S, $, closeModal, esc, ic, invoke, mountApp, openModal, render, screens, t, toast } from "./core.js";
+import { S, $, closeModal, esc, ic, invoke, mountApp, openModal, refocus, render, screens, t, toast } from "./core.js";
 import { PcCard, PcRow, Seg, Shell, StateBlock } from "./components.js";
+import { matches, metaOf, sortPcs } from "./organize.js";
 
 const FILTERS = ["all", "online", "offline", "connecting", "warning"];
 
@@ -39,22 +40,31 @@ export async function doUnpair() {
 }
 
 const RENAME_MAX = 40;
+const NOTE_MAX = 200;
+const TAGS_MAX_CHARS = 210;
 
-/** Asks for a new display name; it is kept in this panel only and blank returns to the real name. */
+/** Edits how a PC appears here: display name, tags and note. A blank name returns to the real one. */
 export function openRename(id) {
   const pc = S.pcs.find((p) => p.id === id);
   if (!pc) return;
   S.renameId = id;
   const real = pc.original_name || pc.name;
   const shown = pc.name === real ? "" : pc.name;
+  const { tags = [], note = "" } = metaOf(id);
   openModal({
     key: "rename",
     icon: "edit",
     title: esc(t("list.rename_title")),
-    body: `<label class="sr" for="renameName">${esc(t("list.rename_label"))}</label>
+    body: `<div class="field"><label for="renameName">${esc(t("list.rename_label"))}</label>
       <input id="renameName" class="input" type="text" maxlength="${RENAME_MAX}" autocomplete="off" value="${esc(shown)}" placeholder="${esc(real)}">
-      <p class="hint">${esc(t("list.rename_hint", { name: real }))}</p>`,
+      <p class="hint">${esc(t("list.rename_hint", { name: real }))}</p></div>
+      <div class="field"><label for="renameTags">${esc(t("list.tags_label"))}</label>
+      <input id="renameTags" class="input" type="text" maxlength="${TAGS_MAX_CHARS}" autocomplete="off" value="${esc(tags.join(", "))}">
+      <p class="hint">${esc(t("list.tags_hint"))}</p></div>
+      <div class="field"><label for="renameNote">${esc(t("list.note_label"))}</label>
+      <input id="renameNote" class="input" type="text" maxlength="${NOTE_MAX}" autocomplete="off" value="${esc(note ?? "")}"></div>`,
     focus: "#renameName",
+    onEnter: () => doRename(),
     buttons: [
       { act: "rename-cancel", label: t("list.rename_cancel") },
       { act: "rename-do", label: t("list.rename_save"), cls: "primary", id: "renameDo" },
@@ -65,24 +75,42 @@ export function openRename(id) {
 
 export async function doRename() {
   const id = S.renameId;
-  const name = ($("#renameName")?.value ?? "").trim();
+  if (!id || !$("#renameName")) return;
+  const name = $("#renameName").value.trim();
+  const tags = $("#renameTags").value.split(",");
+  const note = $("#renameNote").value;
   closeModal("rename");
-  if (!id) return;
+  S.renameId = null;
   try {
     await invoke("pc_rename", { pcId: id, name });
-    toast(t(name ? "list.rename_done" : "list.rename_reset"));
+    S.settings = await invoke("pc_set_meta", { pcId: id, tags, note });
+    toast(t("list.edit_done"));
   } catch {
     toast(t("error.unknown"));
   }
-  S.renameId = null;
   await loadPcs();
+  refocus(`[data-act="rename"][data-id="${CSS.escape(id)}"]`);
+}
+
+/** Stars or unstars a PC and puts the keyboard back on its star in the re-sorted list. */
+export async function toggleFavorite(id) {
+  try {
+    S.settings = await invoke("pc_set_meta", { pcId: id, favorite: !metaOf(id).favorite });
+  } catch {
+    toast(t("error.unknown"));
+    return;
+  }
+  render();
+  refocus(`[data-act="fav"][data-id="${CSS.escape(id)}"]`);
 }
 
 export async function loadPcs() {
   S.listState = "loading";
   if (S.screen === "list") render();
   try {
-    S.pcs = await invoke("list_pcs");
+    const [pcs, settings] = await Promise.all([invoke("list_pcs"), invoke("get_settings")]);
+    S.pcs = pcs;
+    S.settings = settings; // favorites, tags and "last connected" live there
     S.listState = S.pcs.length ? "ready" : "empty";
   } catch {
     S.listState = "error";
@@ -124,13 +152,18 @@ function toolbar() {
     ],
     S.settings.list_view,
   );
+  const sorts = ["name", "recent"]
+    .map((v) => `<option value="${v}" ${S.settings.list_sort === v ? "selected" : ""}>${esc(t(`list.sort.${v}`))}</option>`)
+    .join("");
+  const extra = `<label class="sort"><span>${t("list.sort.label")}</span><select id="listSort" class="input">${sorts}</select></label>
+    <button class="btn" data-act="ws-open-list" aria-haspopup="dialog">${ic("layers")}${t("ws.button")}</button>
+    <button class="btn icon" data-act="palette" title="${esc(t("palette.open"))}" aria-label="${esc(t("palette.open"))}" aria-keyshortcuts="Control+K">${ic("search")}</button>`;
   return `<div class="toolbar"><div class="search">${ic("search")}<label class="sr" for="q">${t("list.search")}</label><input id="q" class="input" type="search" placeholder="${esc(t("list.search_ph"))}" value="${esc(S.query)}" autocomplete="off"></div>
-    <div class="chips" role="group" aria-label="${t("list.filter.label")}">${chips}</div><span class="spacer"></span>${views}</div>`;
+    <div class="chips" role="group" aria-label="${t("list.filter.label")}">${chips}</div><div class="tools">${extra}${views}</div></div>`;
 }
 
 function results() {
-  const needle = S.query.trim().toLowerCase();
-  const list = S.pcs.filter((p) => (S.filter === "all" || p.status === S.filter) && p.name.toLowerCase().includes(needle));
+  const list = sortPcs(S.pcs.filter((p) => (S.filter === "all" || p.status === S.filter) && matches(p, S.query)));
   if (!list.length) {
     return StateBlock("search", t("list.none.title"), t("list.none.body"), `<button class="btn" data-act="clear">${t("list.none.clear")}</button>`);
   }

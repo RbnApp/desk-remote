@@ -1,8 +1,10 @@
 //! Tauri commands: the only bridge between the web UI and Rust.
 
-use crate::backend::{Backend, Candidate, InputEvent, PcInfo, SessionEvent};
+use crate::backend::{Backend, Candidate, InputEvent, PcInfo};
 use crate::sessions::{SessionInfo, Sessions};
-use desk_config::{clean_pc_alias, ConfigManager, PairedPc, PanelConfig};
+use desk_config::{
+    clean_pc_alias, clean_pc_note, clean_tags, ConfigManager, PairedPc, PanelConfig, Workspace,
+};
 use desk_input::{GrabEvent, KeyGrab};
 use desk_protocol::SystemAction;
 use desk_theme::{ResolvedTheme, ThemeMode};
@@ -12,15 +14,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{Emitter, State};
 
-/// Bytes before the Annex-B payload in a binary frame message: keyframe flag + `ts_us` (LE).
-const FRAME_HEADER_LEN: usize = 9;
-
 /// Shared application state.
 pub struct AppState {
     pub backend: Arc<dyn Backend>,
     pub config_path: PathBuf,
     pub config: Mutex<PanelConfig>,
     pub sessions: Arc<Sessions>,
+    /// Where each session's events go; re-pointed when a tab changes window.
+    pub relays: crate::relay::Relays,
     /// The system key grab and the PC it feeds; at most one.
     pub key_grab: Mutex<Option<(String, KeyGrab)>>,
     #[cfg_attr(feature = "demo", allow(dead_code))]
@@ -104,6 +105,8 @@ pub struct SettingsPatch {
     auto_update: Option<bool>,
     shared_clipboard: Option<bool>,
     grab_system_keys: Option<bool>,
+    list_sort: Option<String>,
+    workspaces: Option<Vec<Workspace>>,
 }
 
 #[tauri::command]
@@ -135,6 +138,12 @@ pub fn update_settings(
     }
     if let Some(v) = patch.grab_system_keys {
         cfg.grab_system_keys = v;
+    }
+    if let Some(v) = patch.list_sort {
+        cfg.list_sort = v;
+    }
+    if let Some(v) = patch.workspaces {
+        cfg.workspaces = v;
     }
     cfg.sanitize();
     ConfigManager::save(&state.config_path, &*cfg).map_err(|e| e.to_string())?;
@@ -235,6 +244,34 @@ pub fn pc_rename(state: State<'_, AppState>, pc_id: String, name: String) -> Res
     ConfigManager::save(&state.config_path, &*cfg).map_err(|e| e.to_string())
 }
 
+/// Favorite star, tags and note of a PC; absent fields stay as they are.
+#[tauri::command]
+pub fn pc_set_meta(
+    state: State<'_, AppState>,
+    pc_id: String,
+    favorite: Option<bool>,
+    tags: Option<Vec<String>>,
+    note: Option<String>,
+) -> Result<PanelConfig, String> {
+    let mut cfg = lock(&state.config);
+    let pc = cfg
+        .paired_pcs
+        .iter_mut()
+        .find(|p| p.id == pc_id)
+        .ok_or_else(|| "unpaired".to_string())?;
+    if let Some(v) = favorite {
+        pc.favorite = v;
+    }
+    if let Some(v) = tags {
+        pc.tags = clean_tags(&v);
+    }
+    if let Some(v) = note {
+        pc.note = clean_pc_note(&v);
+    }
+    ConfigManager::save(&state.config_path, &*cfg).map_err(|e| e.to_string())?;
+    Ok(cfg.clone())
+}
+
 /// PCs that can be paired: mDNS neighbours and online tailnet peers.
 #[tauri::command]
 pub fn discover_pcs(state: State<'_, AppState>) -> Vec<Candidate> {
@@ -251,12 +288,15 @@ pub async fn pair_pc(
     name: Option<String>,
 ) -> Result<PairedPc, String> {
     let backend = Arc::clone(&state.backend);
-    let pc =
+    let mut pc =
         tauri::async_runtime::spawn_blocking(move || backend.pair(&target, &code, name.as_deref()))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.code().to_string())?;
     let mut cfg = lock(&state.config);
+    if let Some(old) = cfg.paired_pcs.iter().find(|p| p.id == pc.id) {
+        pc.keep_list_data(old);
+    }
     cfg.paired_pcs.retain(|p| p.id != pc.id);
     cfg.paired_pcs.push(pc.clone());
     ConfigManager::save(&state.config_path, &*cfg).map_err(|e| e.to_string())?;
@@ -265,8 +305,14 @@ pub async fn pair_pc(
 
 /// Removes the pairing with a PC at both ends; works while the PC is offline (local only).
 #[tauri::command]
-pub async fn pc_unpair(state: State<'_, AppState>, pc_id: String) -> Result<(), String> {
+pub async fn pc_unpair(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pc_id: String,
+) -> Result<(), String> {
+    crate::popout::close(&app, &pc_id);
     state.sessions.close(&pc_id);
+    state.relays.forget(&pc_id);
     let pc = lock(&state.config)
         .paired_pcs
         .iter()
@@ -301,79 +347,46 @@ pub async fn viewer_connect(
         .find(|p| p.id == pc_id)
         .cloned()
         .ok_or_else(|| "unpaired".to_string())?;
-    let sink = Arc::new(move |event: SessionEvent| {
-        let body = match event {
-            SessionEvent::Frame {
-                ts_us,
-                keyframe,
-                data,
-            } => {
-                let mut buf = Vec::with_capacity(FRAME_HEADER_LEN + data.len());
-                buf.push(u8::from(keyframe));
-                buf.extend_from_slice(&ts_us.to_le_bytes());
-                buf.extend_from_slice(&data);
-                InvokeResponseBody::Raw(buf)
-            }
-            SessionEvent::Config {
-                codec,
-                fps,
-                width,
-                height,
-            } => InvokeResponseBody::Json(
-                serde_json::json!({"type":"config","codec":codec,"fps":fps,"width":width,"height":height})
-                    .to_string(),
-            ),
-            SessionEvent::Rtt { ms } => {
-                InvokeResponseBody::Json(serde_json::json!({"type":"rtt","ms":ms}).to_string())
-            }
-            SessionEvent::Monitors { screens, active } => InvokeResponseBody::Json(
-                serde_json::json!({"type":"monitors","screens":screens,"active":active})
-                    .to_string(),
-            ),
-            SessionEvent::Features { system_keys } => InvokeResponseBody::Json(
-                serde_json::json!({"type":"features","systemKeys":system_keys}).to_string(),
-            ),
-            SessionEvent::Status { online } => InvokeResponseBody::Json(
-                serde_json::json!({"type":"status","online":online}).to_string(),
-            ),
-            SessionEvent::Notice { kind } => InvokeResponseBody::Json(
-                serde_json::json!({"type":"notice","kind":kind}).to_string(),
-            ),
-            SessionEvent::CursorShape {
-                id,
-                hot_x,
-                hot_y,
-                width,
-                height,
-                rgba,
-            } => InvokeResponseBody::Json(
-                serde_json::json!({"type":"cursor_shape","id":id,"hotX":hot_x,"hotY":hot_y,
-                    "width":width,"height":height,"rgba":rgba})
-                .to_string(),
-            ),
-            SessionEvent::CursorPos {
-                x,
-                y,
-                shape_id,
-                visible,
-            } => InvokeResponseBody::Json(
-                serde_json::json!({"type":"cursor_pos","x":x,"y":y,"shape":shape_id,"visible":visible})
-                    .to_string(),
-            ),
-            SessionEvent::Closed => {
-                InvokeResponseBody::Json(serde_json::json!({"type":"closed"}).to_string())
-            }
-        };
-        if let Err(e) = events.send(body) {
-            tracing::debug!(error = %e, "viewer channel closed");
-        }
-    });
+    let sink = state.relays.open(&pc_id, events);
     let backend = Arc::clone(&state.backend);
     let session = tauri::async_runtime::spawn_blocking(move || backend.connect(&pc, resume, sink))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.code().to_string())?;
     state.sessions.insert(&pc_id, session);
+    remember_connection(&state, &pc_id);
+    Ok(())
+}
+
+/// Stamps "last connected", used to order the list. A failed save only loses the ordering.
+fn remember_connection(state: &AppState, pc_id: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut cfg = lock(&state.config);
+    let Some(pc) = cfg.paired_pcs.iter_mut().find(|p| p.id == pc_id) else {
+        return;
+    };
+    pc.last_connected = Some(now);
+    if let Err(error) = ConfigManager::save(&state.config_path, &*cfg) {
+        tracing::warn!(%error, "could not save the last connection time");
+    }
+}
+
+/// Takes over the running session of `pc_id` in this window without reconnecting: what the
+/// viewer needs to draw is sent again, then a fresh picture. The error value is `no_session`.
+#[tauri::command]
+pub fn viewer_attach(
+    state: State<'_, AppState>,
+    pc_id: String,
+    events: Channel<InvokeResponseBody>,
+) -> Result<(), String> {
+    if !state.relays.repoint(&pc_id, events) || !state.sessions.set_active(&pc_id, true) {
+        return Err("no_session".to_string());
+    }
+    // The new viewer starts in view only and turns sharing on again when it takes control.
+    state.sessions.set_clipboard(&pc_id, false);
+    state.sessions.request_keyframe(&pc_id);
     Ok(())
 }
 
@@ -381,6 +394,7 @@ pub async fn viewer_connect(
 #[tauri::command]
 pub fn viewer_disconnect(state: State<'_, AppState>, pc_id: String) {
     state.sessions.close(&pc_id);
+    state.relays.forget(&pc_id);
 }
 
 /// Input for the session of `pc_id` only; dropped while that session is paused.

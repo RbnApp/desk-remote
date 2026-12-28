@@ -18,6 +18,11 @@ only when the owner asks for a build. See [release flow](docs/architecture/relea
 - Transfers show the time left and continue where they stopped after a dropped connection.
 - Picture and input stay smooth during a transfer: it slows down when the line gets crowded.
 - Releases announce which optional messages they understand, so a panel and an agent of different releases stay connected.
+- Star a PC to keep it on top, and give it tags and a short note (the pencil button). The search box looks at names, tags and notes, and the list can be sorted by name or by last connection.
+- Ctrl+K opens quick find: connect to a PC, send a file, open a workspace or go to Settings from the keyboard. While control of a remote screen is on, Ctrl+K goes to that PC; open quick find with its button in the viewer's toolbar.
+- Workspaces: save the open tabs and the side-by-side view under a name and open them again with one click. A PC that was removed or cannot be reached is skipped.
+- A tab can be moved to its own window, for example onto a second screen. The connection stays up, and closing that window brings the tab back.
+- Closing a tab or the app while a file transfer is running asks first.
 
 **Fixed**
 - Turning control off while a key was held no longer leaves that key pressed on the controlled PC.

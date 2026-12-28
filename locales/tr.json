@@ -61,7 +61,7 @@
     "sub": "{n} PC · {on} çevrimiçi",
     "add": "PC ekle",
     "search": "PC ara",
-    "search_ph": "PC adı ara…",
+    "search_ph": "Ad, etiket veya not ara",
     "filter": {
       "all": "Tümü",
       "label": "Duruma göre süz"
@@ -78,8 +78,8 @@
       "action": "İşlem"
     },
     "connect": "Bağlan",
-    "rename": "Yeniden adlandır",
-    "rename_title": "Bu PC'yi yeniden adlandır",
+    "rename": "Düzenle",
+    "rename_title": "Bilgisayarı düzenle",
     "rename_label": "PC adı",
     "rename_hint": "Yeni ad yalnız bu panelde görünür. Boş bırakırsan PC'nin kendi adı ({name}) kullanılır.",
     "rename_save": "Kaydet",
@@ -111,7 +111,20 @@
       "retry": "Tekrar dene",
       "settings": "Bağlantı ayarları"
     },
-    "loading": "PC'ler yükleniyor"
+    "loading": "PC'ler yükleniyor",
+    "edit_done": "Kaydedildi.",
+    "tags_label": "Etiketler",
+    "tags_hint": "Virgülle ayırın, en fazla 8.",
+    "note_label": "Not",
+    "fav": {
+      "add": "Favorilere ekle",
+      "remove": "Favorilerden çıkar"
+    },
+    "sort": {
+      "label": "Sırala",
+      "name": "Ad",
+      "recent": "Son bağlanma"
+    }
   },
   "pair": {
     "title": "PC ekle",
@@ -291,7 +304,9 @@
     "hostviewonly": {
       "pill": "Yalnız izleme (o PC'de ayarlı)",
       "tip": "{name} PC'sindeki kullanıcı yalnız izlemeye izin veriyor; girdi kapalı."
-    }
+    },
+    "popout": "Ayrı pencereye al",
+    "popout_failed": "Ayrı pencere açılamadı."
   },
   "set": {
     "tabs": {
@@ -671,7 +686,11 @@
       "online": "bağlı",
       "connecting": "bağlanıyor",
       "lost": "koptu"
-    }
+    },
+    "tx_title": "Dosya aktarımı sürüyor",
+    "tx_body": "{name} ile bir aktarım sürüyor. Sekmeyi kapatmak onu durdurmaz; arka planda devam eder.",
+    "tx_keep": "Sekme kalsın",
+    "tx_close": "Sekmeyi kapat"
   },
   "upd": {
     "title": "Panel güncellemesi",
@@ -701,5 +720,38 @@
     "install_failed_hint": "Kurulum başlatılamadı. Windows izin penceresini onaylayıp \"Güncelle\"ye tekrar basın.",
     "failed_hint": "Bu PC'de hiçbir şey değişmedi. İnternet bağlantısını kontrol edip tekrar deneyin.",
     "progress": "İndirme ilerlemesi"
+  },
+  "ws": {
+    "button": "Çalışma alanları",
+    "title": "Çalışma alanları",
+    "empty": "Henüz kayıtlı çalışma alanı yok.",
+    "name": "Açık sekmeleri şu adla kaydet",
+    "save": "Kaydet",
+    "save_hint": "Var olan bir adla kaydetmek onun yerine geçer.",
+    "need_tabs": "Çalışma alanı kaydetmek için bir veya birkaç bilgisayara bağlanın.",
+    "open": "Aç",
+    "delete": "Sil",
+    "close": "Kapat",
+    "saved": "“{name}” çalışma alanı kaydedildi.",
+    "skipped": "{n} bilgisayar atlandı: silinmiş ya da ulaşılamıyor.",
+    "none_left": "Bilgisayarları artık eşleşmiş değil."
+  },
+  "palette": {
+    "open": "Hızlı bul (Ctrl+K)",
+    "title": "Hızlı bul",
+    "placeholder": "Bilgisayar, etiket veya işlem…",
+    "none": "Eşleşen yok.",
+    "close": "Kapat",
+    "connect": "Bağlan: {name}",
+    "send": "Dosya gönder: {name}",
+    "workspace": "Çalışma alanını aç: {name}",
+    "workspaces": "Çalışma alanları…",
+    "popout": "{name} sekmesini ayrı pencereye al"
+  },
+  "quit": {
+    "title": "Dosya aktarımı sürüyor",
+    "body": "Desk-Remote kapatılırsa aktarım yarıda kalır.",
+    "stay": "Açık kalsın",
+    "quit": "Yine de kapat"
   }
 }

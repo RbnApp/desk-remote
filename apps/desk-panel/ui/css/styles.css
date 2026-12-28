@@ -381,3 +381,28 @@ body.fs #tabs{display:none}
 .rlist{max-height:320px}
 .frow .rname{flex:1;min-width:0;display:flex;align-items:center;gap:var(--s2);justify-content:flex-start}
 .rpath{overflow-wrap:anywhere}
+
+/* ===== Favorites, tags, sort, workspaces and the Ctrl+K palette (DAPP-139) ===== */
+.btn.star{color:var(--text-muted);flex:none}
+.btn.star[aria-pressed="true"]{color:var(--accent)}
+.btn.star[aria-pressed="true"] svg{fill:currentColor}
+.card .top .name{flex:1}
+.card .top .star{width:28px;margin:0 calc(-1 * var(--s1)) 0 calc(-1 * var(--s2))}
+.tools{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--s3);margin-left:auto}
+.pal-list,.ws-list{scrollbar-color:var(--border) transparent}
+@media (max-width:980px){table.rows th,table.rows td{padding-left:var(--s2);padding-right:var(--s2)}.rows .name{max-width:140px}.rows .btn-group{gap:var(--s1)}}
+.name-line{display:flex;align-items:center;gap:var(--s2);min-width:0}
+.tags{display:flex;flex-wrap:wrap;gap:var(--s1);margin-top:var(--s1)}
+.tag{padding:1px var(--s2);border-radius:var(--r-sm);border:1px solid var(--border);background:var(--surface-alt);font-size:var(--fs-xs);font-weight:600}
+.note{font-size:var(--fs-sm);color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:320px}
+.sort{display:inline-flex;align-items:center;gap:var(--s2);font-size:var(--fs-sm);color:var(--text-muted)}
+.sort select{width:auto}
+.ws-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--s2);max-height:260px;overflow:auto}
+.ws-row{display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s3);border:1px solid var(--border);border-radius:var(--r-md)}
+.ws-text{display:flex;flex-direction:column;flex:1;min-width:0}
+.ws-text>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pal-list{list-style:none;margin:0;padding:0;max-height:320px;overflow:auto}
+.pal-list li{display:flex;align-items:center;gap:var(--s3);padding:var(--s2) var(--s3);border-radius:var(--r-sm);cursor:pointer}
+.pal-list li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pal-list li:hover{background:var(--surface-hover)}
+.pal-list li[aria-selected="true"]{background:var(--primary);color:var(--on-primary)}

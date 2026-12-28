@@ -34,7 +34,7 @@ pub fn clamp_idle_minutes(minutes: u32) -> u32 {
 }
 
 /// A remote PC that completed pairing with this panel.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PairedPc {
     /// Stable identifier of the paired PC.
     pub id: String,
@@ -50,6 +50,18 @@ pub struct PairedPc {
     /// Screen of this PC shown last (Windows device name); asked for again on the next connect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
+    /// Starred in the list: stays above the others.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
+    /// The owner's labels for this PC (see [`clean_tags`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Short note about this PC (see [`clean_pc_note`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Unix seconds of the last successful connection from this panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_connected: Option<u64>,
 }
 
 /// Longest display name a PC may be given, in characters.
@@ -61,16 +73,66 @@ impl PairedPc {
     pub fn display_name(&self) -> &str {
         self.alias.as_deref().unwrap_or(&self.name)
     }
+
+    /// Carries what the owner added in the panel over to a fresh pairing of the same PC.
+    pub fn keep_list_data(&mut self, old: &PairedPc) {
+        self.favorite = old.favorite;
+        self.tags.clone_from(&old.tags);
+        self.note.clone_from(&old.note);
+        self.last_connected = old.last_connected;
+    }
 }
 
 /// Normalizes a typed PC alias: control characters dropped, trimmed, cut to
 /// [`MAX_PC_ALIAS_CHARS`]; blank means `None` (back to the real name).
 #[must_use]
 pub fn clean_pc_alias(raw: &str) -> Option<String> {
+    clean_line(raw, MAX_PC_ALIAS_CHARS)
+}
+
+/// Control characters dropped, trimmed, cut to `max` characters; blank means `None`.
+fn clean_line(raw: &str, max: usize) -> Option<String> {
     let kept: String = raw.chars().filter(|c| !c.is_control()).collect();
-    let name: String = kept.trim().chars().take(MAX_PC_ALIAS_CHARS).collect();
-    let name = name.trim();
-    (!name.is_empty()).then(|| name.to_string())
+    let cut: String = kept.trim().chars().take(max).collect();
+    let cut = cut.trim();
+    (!cut.is_empty()).then(|| cut.to_string())
+}
+
+/// Most tags one PC may carry.
+pub const MAX_PC_TAGS: usize = 8;
+/// Longest tag, in characters.
+pub const MAX_TAG_CHARS: usize = 24;
+/// Longest note about a PC, in characters.
+pub const MAX_PC_NOTE_CHARS: usize = 200;
+/// Most saved workspaces.
+pub const MAX_WORKSPACES: usize = 30;
+
+/// Normalizes typed tags: blanks and repeats (ignoring case) dropped, length and count limited.
+#[must_use]
+pub fn clean_tags(raw: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    raw.iter()
+        .filter_map(|tag| clean_line(tag, MAX_TAG_CHARS))
+        .filter(|tag| seen.insert(tag.to_lowercase()))
+        .take(MAX_PC_TAGS)
+        .collect()
+}
+
+/// Normalizes a typed note; blank means `None`.
+#[must_use]
+pub fn clean_pc_note(raw: &str) -> Option<String> {
+    clean_line(raw, MAX_PC_NOTE_CHARS)
+}
+
+/// Open tabs saved under a name, to open them again in one step.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Workspace {
+    pub name: String,
+    /// PC ids in tab order; a PC that is no longer paired is skipped when opening.
+    pub pcs: Vec<String>,
+    /// The two PCs shown side by side; empty for a single view.
+    pub pair: Vec<String>,
 }
 
 /// Longest device name the agent announces to panels, in characters.
@@ -133,6 +195,10 @@ pub struct PanelConfig {
     pub update_feed_url: Option<String>,
     /// Last window rectangle and maximized flag; `None` until the first close (large centered start).
     pub window: Option<WindowState>,
+    /// Order of the PC list ("name" default, "recent" = last connected first).
+    pub list_sort: String,
+    /// Saved tab sets.
+    pub workspaces: Vec<Workspace>,
     /// PCs paired with this panel.
     pub paired_pcs: Vec<PairedPc>,
 }
@@ -155,6 +221,8 @@ impl Default for PanelConfig {
             grab_system_keys: true,
             update_feed_url: None,
             window: None,
+            list_sort: "name".to_string(),
+            workspaces: Vec::new(),
             paired_pcs: Vec::new(),
         }
     }
@@ -175,6 +243,15 @@ impl PanelConfig {
         if self.list_view != "cards" && self.list_view != "rows" {
             self.list_view = "cards".to_string();
         }
+        if self.list_sort != "name" && self.list_sort != "recent" {
+            self.list_sort = "name".to_string();
+        }
+        let mut names = std::collections::HashSet::new();
+        self.workspaces.retain_mut(|w| {
+            w.name = clean_pc_alias(&w.name).unwrap_or_default();
+            !w.name.is_empty() && !w.pcs.is_empty() && names.insert(w.name.to_lowercase())
+        });
+        self.workspaces.truncate(MAX_WORKSPACES);
         self.max_upload_mb = clamp_upload_mb(self.max_upload_mb);
         self.idle_minutes = clamp_idle_minutes(self.idle_minutes);
     }
@@ -275,5 +352,54 @@ impl Default for RelayConfig {
             public_url: None,
             max_connections: 1000,
         }
+    }
+}
+
+#[cfg(test)]
+mod list_data_tests {
+    use super::*;
+
+    #[test]
+    fn a_config_from_before_the_list_features_loads_unchanged() {
+        let old = r#"{"palette":"petrol","paired_pcs":[{"id":"a","name":"Office"}]}"#;
+        let cfg: PanelConfig = serde_json::from_str(old).unwrap_or_default();
+        assert_eq!(cfg.palette, "petrol");
+        assert_eq!(cfg.list_sort, "name");
+        assert!(cfg.workspaces.is_empty());
+        assert_eq!(cfg.paired_pcs.len(), 1);
+        assert!(!cfg.paired_pcs[0].favorite && cfg.paired_pcs[0].tags.is_empty());
+    }
+
+    #[test]
+    fn tags_and_note_are_trimmed_limited_and_unique() {
+        let raw: Vec<String> = [" Muhasebe ", "muhasebe", "", "a\nb"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(clean_tags(&raw), ["Muhasebe", "ab"]);
+        let many: Vec<String> = (0..20).map(|n| n.to_string()).collect();
+        assert_eq!(clean_tags(&many).len(), MAX_PC_TAGS);
+        assert_eq!(clean_pc_note("  "), None);
+    }
+
+    #[test]
+    fn broken_workspaces_and_sort_are_dropped() {
+        let set = |name: &str, pcs: &[&str]| Workspace {
+            name: name.to_string(),
+            pcs: pcs.iter().map(|p| (*p).to_string()).collect(),
+            pair: Vec::new(),
+        };
+        let mut cfg = PanelConfig {
+            list_sort: "size".to_string(),
+            workspaces: vec![
+                set("Night", &["a"]),
+                set("night", &["b"]),
+                set(" ", &["c"]),
+                set("Empty", &[]),
+            ],
+            ..PanelConfig::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.list_sort, "name");
+        assert_eq!(cfg.workspaces, [set("Night", &["a"])]);
     }
 }

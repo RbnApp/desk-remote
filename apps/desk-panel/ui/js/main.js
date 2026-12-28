@@ -1,8 +1,8 @@
 // Entry point: loads state from Rust, wires global events, shows the window.
 
-import { S, appWindow, closeModal, go, invoke, refocus, render } from "./core.js";
+import { S, $, POPOUT, appWindow, closeModal, go, invoke, refocus, render } from "./core.js";
 import { applyTheme, loadCatalog, loadPreviews, watchSystemTheme } from "./theme.js";
-import { confirmUnpair, doRename, doUnpair, loadPcs, openRename, refreshResults } from "./list.js";
+import { confirmUnpair, doRename, doUnpair, loadPcs, openRename, refreshResults, toggleFavorite } from "./list.js";
 import "./ctxmenu.js";
 import { incomingActions, setIncomingEnabled, startIncoming } from "./incoming.js";
 import { startTransfer, transferActions } from "./transfer.js";
@@ -20,6 +20,9 @@ import {
 import { armHideAll, focusedViewer, openViewer, setControlFrom, toggleFullscreen, viewerActions, workspace } from "./viewer.js";
 import { startUpdate, updateActions } from "./update.js";
 import { startTabs, tabActions } from "./tabs.js";
+import { workspaceActions } from "./organize.js";
+import { paletteActions } from "./palette.js";
+import { bootPopout, popoutActions, startPopouts } from "./popout.js";
 
 const actions = {
   connect: (el) => openViewer(el.dataset.id),
@@ -35,6 +38,7 @@ const actions = {
   "rename-cancel": () => closeModal("rename"),
   "unpair-do": () => doUnpair(),
   "unpair-cancel": () => closeModal("unpair"),
+  fav: (el) => toggleFavorite(el.dataset.id),
   "pick-target": (el) => pickTarget(el.dataset.address),
   "pair-again": () => {
     resetPair();
@@ -49,6 +53,9 @@ const actions = {
   ...transferActions,
   ...remoteActions,
   ...updateActions,
+  ...workspaceActions,
+  ...paletteActions,
+  ...popoutActions,
 };
 
 document.addEventListener("click", (e) => {
@@ -67,7 +74,11 @@ document.addEventListener("click", (e) => {
 
 document.addEventListener("change", async (e) => {
   const { name, id, value, checked } = e.target;
-  if (name === "view") {
+  if (id === "listSort") {
+    await saveSettings({ list_sort: value });
+    render();
+    refocus("#listSort");
+  } else if (name === "view") {
     await saveSettings({ list_view: value });
     render();
     refocus('input[name="view"]:checked');
@@ -135,6 +146,10 @@ async function boot() {
     S.settings = await invoke("get_settings");
     await Promise.all([loadCatalog(), loadPreviews(), applyTheme()]);
     watchSystemTheme();
+    if (POPOUT) {
+      await bootPopout(startTabs);
+      return;
+    }
     render();
     loadPcs();
     startSidebarPolling();
@@ -142,6 +157,7 @@ async function boot() {
     startTransfer();
     startTabs();
     startUpdate();
+    startPopouts();
   } finally {
     await appWindow().show();
   }

@@ -2,7 +2,7 @@
 // reconnection. The tab strip and the drag-and-drop live in tabs.js and drive this module through
 // `workspace`, `layout()`, `openViewer()` and `hooks`.
 
-import { S, $, appWindow, esc, go, ic, invoke, mountApp, newChannel, screens, t, toast } from "./core.js";
+import { S, $, POPOUT, appWindow, esc, go, ic, invoke, mountApp, newChannel, screens, t, toast } from "./core.js";
 import { Badge } from "./components.js";
 import { VideoPipeline, parseFrame } from "./decoder.js";
 import { RemoteCursor } from "./cursor.js";
@@ -10,6 +10,7 @@ import { attachInput } from "./input.js";
 import { loadPcs } from "./list.js";
 import { Outage, RETRY_WINDOW_MIN } from "./reconnect.js";
 import { openRemoteFiles } from "./remote.js";
+import { isPopped, popOut } from "./popout.js";
 
 /** While lost: how often the countdown repaints and the PC list is asked about this PC. */
 const LOST_TICK_MS = 1000;
@@ -32,7 +33,7 @@ const SPECIAL_KEYS = [
 export const workspace = { order: [], active: null, split: false, pair: [], focus: null, fs: false };
 
 /** tabs.js hooks in here to repaint the strip when a session changes state. */
-export const hooks = { change() {} };
+export const hooks = { change() {}, close: (pcId) => closeSession(pcId) };
 
 const viewers = new Map();
 let nextUid = 1;
@@ -190,6 +191,9 @@ class Viewer {
     const cls = latencyClass(ms);
     const note = `hostNote-${this.uid}`;
     const fsLabel = workspace.fs ? t("view.exit_fullscreen") : t("view.fullscreen");
+    const iconBtn = (act, icon, label) => `<button class="btn sm icon" data-act="${act}" title="${esc(label)}" aria-label="${esc(label)}">${ic(icon)}</button>`;
+    // The separate window has one PC only, so it offers neither.
+    const tools = POPOUT ? "" : `${iconBtn("palette", "search", t("palette.open"))}${live ? iconBtn("popout", "popout", t("view.popout")) : ""}`;
     const liveParts = live
       ? `<span class="stat ${cls}" data-stat="lat"><span>${t("view.latency")}</span><b>${ms}</b>ms<span class="sr">${t(`view.lat.${cls}`)}</span></span>
        <span class="stat" data-stat="fps"><b>${this.fps}</b>fps</span>
@@ -204,7 +208,7 @@ class Viewer {
     <span class="sep"></span><span class="vname" title="${esc(this.pc.name)}">${esc(this.pc.name)}</span>${badge}<span class="spacer"></span>
     ${liveParts}${demo}
     ${live && this.control && !this.hostViewOnly ? `<button class="btn sm" data-act="v-files" title="${esc(t("transfer.remote.button_hint"))}">${ic("copy")}<span class="opt">${t("transfer.remote.button")}</span><span class="sr">${t("transfer.remote.button")}</span></button>` : ""}
-    <button class="btn sm icon" data-act="fs" aria-label="${fsLabel}" title="${fsLabel}">${ic(workspace.fs ? "shrink" : "expand")}</button>`;
+    ${tools}<button class="btn sm icon" data-act="fs" aria-label="${fsLabel}" title="${fsLabel}">${ic(workspace.fs ? "shrink" : "expand")}</button>`;
   }
 
   overlay() {
@@ -451,6 +455,19 @@ class Viewer {
     if (!this.active) invoke("viewer_set_active", { pcId: this.pc.id, active: false }).catch(() => {});
   }
 
+  /** Takes over the connection this PC already has (the tab moved between windows). */
+  async attach() {
+    const token = ++this.token;
+    const channel = newChannel();
+    channel.onmessage = (message) => {
+      if (token !== this.token) return;
+      this.chain = this.chain.then(() => this.handleMessage(message)).catch(() => {});
+    };
+    this.newPipeline();
+    this.paint();
+    await invoke("viewer_attach", { pcId: this.pc.id, events: channel });
+  }
+
   async attempt() {
     this.reason = "";
     this.dialing = true;
@@ -561,7 +578,7 @@ class Viewer {
   }
 
   /** Ends this connection and frees its decoder and timers. */
-  async dispose() {
+  async dispose({ keepLink = false } = {}) {
     this.token += 1;
     this.stopRetrying();
     clearTimeout(this.hideTimer);
@@ -573,7 +590,7 @@ class Viewer {
     this.pipeline?.close();
     this.pipeline = null;
     this.el.remove();
-    await invoke("viewer_disconnect", { pcId: this.pc.id }).catch(() => {});
+    if (!keepLink) await invoke("viewer_disconnect", { pcId: this.pc.id }).catch(() => {});
   }
 }
 
@@ -672,6 +689,10 @@ export function selectSession(pcId) {
 
 /** Opens a PC as a new tab, or switches to its tab when it is already open. */
 export function openViewer(pcId) {
+  if (isPopped(pcId)) {
+    popOut(pcId); // brings its window to the front
+    return;
+  }
   if (viewers.has(pcId)) {
     selectSession(pcId);
     return;
@@ -685,8 +706,33 @@ export function openViewer(pcId) {
   viewer.attempt();
 }
 
-/** Closes one session; the others stay connected. The last one returns to the PC list. */
-export async function closeSession(pcId) {
+/** Takes back a PC whose separate window was closed; the connection stays up throughout. */
+export async function adoptViewer(pc) {
+  if (viewers.has(pc.id)) return;
+  const viewer = createViewer(pc);
+  viewers.set(pc.id, viewer);
+  workspace.order.push(pc.id);
+  selectSession(pc.id);
+  try {
+    await viewer.attach();
+  } catch {
+    await closeSession(pc.id); // nothing left to take over
+  }
+}
+
+/** Shows two open PCs side by side (a saved workspace had them that way). */
+export function showPair(pair) {
+  if (pair.length !== 2 || !pair.every((id) => viewers.has(id))) return;
+  Object.assign(workspace, { split: true, pair: [...pair], active: pair[0], focus: pair[0] });
+  if (S.screen === "viewer") layout();
+  else go("viewer");
+}
+
+/**
+ * Closes one session; the others stay connected. The last one returns to the PC list.
+ * `keepLink` only removes it from this window.
+ */
+export async function closeSession(pcId, { keepLink = false } = {}) {
   const viewer = viewers.get(pcId);
   if (!viewer) return;
   const at = workspace.order.indexOf(pcId);
@@ -702,8 +748,12 @@ export async function closeSession(pcId) {
   if (workspace.active === pcId) workspace.active = workspace.split ? workspace.pair[0] : next;
   if (workspace.focus === pcId) workspace.focus = workspace.active;
   if (workspace.split && !workspace.pair.includes(workspace.focus)) workspace.focus = workspace.pair[0];
-  await viewer.dispose();
+  await viewer.dispose({ keepLink });
   if (!workspace.order.length) {
+    if (POPOUT) {
+      await appWindow().close();
+      return;
+    }
     if (workspace.fs) await toggleFullscreen();
     Object.assign(workspace, { active: null, focus: null, split: false, pair: [] });
     go("list");
@@ -743,7 +793,7 @@ export function armHideAll() {
 
 /** Buttons inside a pane act on that pane's viewer. */
 export const viewerActions = {
-  disconnect: (el) => closeSession(paneViewer(el)?.pc.id),
+  disconnect: (el) => hooks.close(paneViewer(el)?.pc.id),
   fs: () => toggleFullscreen(),
   "v-retry": (el) => paneViewer(el)?.retryNow(),
   "keep-alive": (el) => paneViewer(el)?.keepAlive(),

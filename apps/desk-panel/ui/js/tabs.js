@@ -1,9 +1,9 @@
 // Tab strip: one tab per connected PC, two-up button, Ctrl+Tab switching and file drop on a tab
 // or on a PC's screen.
 
-import { S, $, esc, go, ic, hooks as coreHooks, t } from "./core.js";
+import { S, $, POPOUT, appWindow, closeModal, esc, go, ic, hooks as coreHooks, openModal, t } from "./core.js";
 import { armHideAll, closeSession, focusedViewer, hooks, selectSession, sessions, syncActive, toggleSplit, workspace } from "./viewer.js";
-import { openPick } from "./transfer.js";
+import { openPick, transferRunning } from "./transfer.js";
 
 const DOT_SHAPE = { online: "dot", connecting: "arc", lost: "tri" };
 
@@ -20,6 +20,7 @@ function tabHtml(viewer) {
 }
 
 export function paintTabs() {
+  if (POPOUT) return; // a separate window shows one PC, no strip
   const host = $("#tabs");
   const list = sessions();
   document.body.classList.toggle("tabs-on", list.length > 0);
@@ -37,9 +38,39 @@ export function paintTabs() {
   if (held?.act) host.querySelector(`[data-act="${held.act}"]${held.id ? `[data-id="${CSS.escape(held.id)}"]` : ""}`)?.focus({ preventScroll: true });
 }
 
+let closing = null;
+
+/** Closes a tab, asking first while a file transfer with that PC is running. */
+export function requestClose(pcId) {
+  const viewer = sessions().find((v) => v.pc.id === pcId);
+  if (!viewer) return;
+  if (!transferRunning(pcId)) {
+    closeSession(pcId);
+    return;
+  }
+  closing = pcId;
+  openModal({
+    key: "tx-close",
+    role: "alertdialog",
+    icon: "alert",
+    title: esc(t("tabs.tx_title")),
+    body: `<p>${esc(t("tabs.tx_body", { name: viewer.pc.name }))}</p>`,
+    focus: '[data-act="close-keep"]',
+    buttons: [
+      { act: "close-keep", label: t("tabs.tx_keep") },
+      { act: "close-anyway", label: t("tabs.tx_close"), cls: "primary" },
+    ],
+  });
+}
+
 export const tabActions = {
   "tab-select": (el) => selectSession(el.dataset.id),
-  "tab-close": (el) => closeSession(el.dataset.id),
+  "tab-close": (el) => requestClose(el.dataset.id),
+  "close-anyway": () => {
+    closeModal("tx-close");
+    closeSession(closing);
+  },
+  "close-keep": () => closeModal("tx-close"),
   "tab-add": () => go("list"),
   "tab-split": () => toggleSplit(),
 };
@@ -79,7 +110,8 @@ const markDrop = (target) => {
 };
 
 export async function startTabs() {
-  const { listen } = window.__TAURI__.event;
+  // Drag events of this window only; each window has its own drop targets.
+  const listen = (name, handler) => appWindow().listen(name, handler);
   await listen("tauri://drag-over", (e) => markDrop(targetAt(e.payload.position)));
   await listen("tauri://drag-leave", () => markDrop(null));
   await listen("tauri://drag-drop", (e) => {
@@ -90,6 +122,7 @@ export async function startTabs() {
 }
 
 hooks.change = paintTabs;
+hooks.close = requestClose;
 coreHooks.afterRender = () => {
   syncActive();
   paintTabs();

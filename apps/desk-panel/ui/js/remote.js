@@ -1,7 +1,7 @@
 // Browsing the files of the connected PC and fetching one file or folder into Downloads\\Desk-Remote.
 
 import { S, closeModal, esc, ic, invoke, modalEl, openModal, t } from "./core.js";
-import { addItem, errText, humanSize } from "./transfer.js";
+import { errText, humanSize, trackItem } from "./transfer.js";
 
 const KEY = "tx-remote";
 
@@ -78,7 +78,7 @@ async function fetch(el) {
   const peer = view.peer;
   try {
     const id = await invoke("transfer_fetch", { deviceId: view.pc, path });
-    addItem(id, { name, total: Number(size), peer, dir: "get" });
+    trackItem(id, { name, total: Number(size), peer, pc: view.pc, dir: "get" });
     modalEl(KEY)?.querySelector("#rfNote").replaceChildren(t("transfer.remote.started", { name }));
   } catch (e) {
     modalEl(KEY)?.querySelector("#rfNote").replaceChildren(errText(String(e)));

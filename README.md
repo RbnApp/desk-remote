@@ -67,7 +67,12 @@ yardımcısı vardır; ağa kullanıcı alanında katılır, bilgisayarınıza s
 |---|---|
 | **Bilgisayar ekleme** | Panelde **PC ekle**'ye basın, bilgisayarın Tailscale adresini ve ajanın gösterdiği tek kullanımlık kodu girin. Kod, ajanın tepsi menüsündeki **Eşleştirme kodunu göster** ile açılır. |
 | **Bağlanma** | Bilgisayar kartındaki **Bağlan**'a basın. Kartlar **Tümü**, **Çevrimiçi**, **Çevrimdışı**, **Bağlanıyor** ve **Uyarı** süzgeçleriyle listelenir. |
-| **Yeniden adlandırma ve kaldırma** | Kartta kalem simgesi adı panelde değiştirir (yeni ad yalnız o panelde görünür), çarpı eşleşmeyi kaldırır. |
+| **Düzenleme ve kaldırma** | Kartta kalem simgesi adı, etiketleri ve kısa notu düzenler (yalnız o panelde görünür), çarpı eşleşmeyi kaldırır. |
+| **Favoriler, arama, sıralama** | Yıldızlanan bilgisayar üstte durur. Arama ada, etikete ve nota bakar; liste ada ya da son bağlanmaya göre sıralanır. |
+| **Hızlı bulma (Ctrl+K)** | Bilgisayara bağlanma, dosya gönderme, çalışma alanı açma ve Ayarlar. Uzak ekranda denetim açıkken Ctrl+K o bilgisayara gider; izleyici çubuğundaki düğme paneli açar. |
+| **Çalışma alanları** | Açık sekmeler ve iki ekran görünümü adla kaydedilir, tek tıkla açılır; silinmiş ya da ulaşılamayan bilgisayar atlanır. |
+| **Ayrı pencere** | Sekme ayrı bir pencereye alınır (ikinci ekran); bağlantı kopmaz, pencere kapanınca sekme geri döner. |
+| **Aktarım onayı** | Dosya aktarımı sürerken sekme ya da uygulama kapatılırsa önce onay istenir. |
 | **Ajan tepsi menüsü** | Çevrimiçi izleyici sayısı, bilgisayar adı, yerel IP ve Tailscale adresi (tıklayınca kopyalanır), eşleştirme kodu, bağlı izleyiciler, eşleşmiş paneller, **Ayarlar…** ve **Hakkında…** burada. |
 | **Ajan ayarları** | Tepsi menüsünden **Ayarlar…**: cihaz adı, dil, oturum açılışında başlatma, hizmetle başlatma, otomatik güncelleme, gözetimsiz erişim, yalnız izleme, yükleme sınırı ve eşleşmiş paneller. |
 | **Bağlantı sekmesi** | Panelde çevrimiçi cihaz sayısı ile tailnet'teki toplam cihaz sayısı ayrı gösterilir. |

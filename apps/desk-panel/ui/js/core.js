@@ -6,6 +6,8 @@ const tauri = window.__TAURI__;
 export const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
 export const newChannel = () => new tauri.core.Channel();
 export const appWindow = () => tauri.window.getCurrentWindow();
+/** In a tab's separate window: the PC it shows; `null` in the main window. */
+export const POPOUT = window.__POPOUT__ ?? null;
 export const openUrl = (url) => invoke("plugin:opener|open_url", { url });
 
 export const $ = (selector) => document.querySelector(selector);

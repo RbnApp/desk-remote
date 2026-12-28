@@ -2,7 +2,7 @@
 // Commands/events follow the DAPP-85/87 contract: transfer_*, shell_menu_*, transfer://pick|progress|done
 // (+ transfer://offer and transfer_inspect / transfer_pick_files / transfer_answer, see the report).
 
-import { S, $, closeModal, esc, ic, invoke, modalEl, openModal, setModalButton, t, toast } from "./core.js";
+import { S, $, POPOUT, closeModal, esc, ic, invoke, modalEl, openModal, setModalButton, t, toast } from "./core.js";
 import { dropWindowPin, surfaceWindow } from "./incoming.js";
 
 const MIB = 1024 * 1024;
@@ -249,7 +249,7 @@ async function sendPick() {
   closePick();
   try {
     const ids = await invoke("transfer_send", { deviceId: target, paths: files.map((f) => f.path) });
-    ids.forEach((id, i) => addItem(id, { name: files[i]?.name ?? "", total: files[i]?.size ?? 0, peer: pc?.name ?? "", dir: "out" }));
+    ids.forEach((id, i) => trackItem(id, { name: files[i]?.name ?? "", total: files[i]?.size ?? 0, peer: pc?.name ?? "", pc: target, dir: "out" }));
   } catch (e) {
     toast(errText(String(e)));
   }
@@ -276,6 +276,23 @@ async function pickFilesFor(deviceId) {
 }
 
 // ---------- transfer list ----------
+
+/** Adds a transfer started in this window and tells the other windows which PC it belongs to. */
+export function trackItem(id, init) {
+  addItem(id, init);
+  window.__TAURI__.event.emit("tx-track", { id, init }).catch(() => {});
+}
+
+export const transferRunning = (pcId) => [...tx.items.values()].some((i) => i.state === "run" && i.pc === pcId);
+
+/** The main window hears every transfer, so it is the one that knows whether quitting is safe. */
+let busy = false;
+function reportBusy() {
+  const now = [...tx.items.values()].some((i) => i.state === "run");
+  if (POPOUT || now === busy) return;
+  busy = now;
+  invoke("set_transfer_busy", { busy }).catch(() => {});
+}
 
 export function addItem(id, init) {
   tx.items.set(id, { id, sent: 0, total: 0, state: "run", speed: 0, at: Date.now(), error: "", ...init });
@@ -306,6 +323,7 @@ function itemHtml(item) {
 }
 
 function paintTray() {
+  reportBusy();
   const tray = $("#tray");
   const list = [...tx.items.values()];
   tray.innerHTML = list.length
@@ -444,14 +462,20 @@ document.addEventListener("change", (e) => {
 
 export async function startTransfer() {
   const { listen } = window.__TAURI__.event;
+  await listen("tx-track", (e) => {
+    const known = tx.items.get(e.payload.id);
+    if (!known) addItem(e.payload.id, e.payload.init);
+    else Object.assign(known, { pc: e.payload.init.pc, peer: e.payload.init.peer });
+  });
+  await listen("transfer://progress", (e) => onProgress(e.payload));
+  await listen("transfer://done", (e) => onDone(e.payload));
+  await loadTransferState();
+  if (POPOUT) return; // picks from the shell and incoming offers belong to the main window
   await listen("transfer://pick", async (e) => {
     await surfaceWindow();
     openPick(e.payload);
   });
-  await listen("transfer://progress", (e) => onProgress(e.payload));
-  await listen("transfer://done", (e) => onDone(e.payload));
   await listen("transfer://offer", (e) => openOffer(e.payload));
-  await loadTransferState();
   // A pick that arrived while the panel was still starting; claiming also switches to live events.
   const early = await invoke("shell_pick_take").catch(() => null);
   if (early?.paths?.length) {

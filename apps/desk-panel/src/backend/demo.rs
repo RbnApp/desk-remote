@@ -142,6 +142,7 @@ impl Backend for DemoBackend {
                     address: None,
                     alias: None,
                     monitor: None,
+                    ..PairedPc::default()
                 })
             }
             "EXPR-0000" => Err(PairError::Expired),
@@ -418,6 +419,7 @@ mod tests {
             address: None,
             alias: None,
             monitor: None,
+            ..PairedPc::default()
         };
         let (sink_a, frames_a, _) = counting_sink();
         let (sink_b, frames_b, _) = counting_sink();

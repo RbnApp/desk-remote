@@ -9,10 +9,10 @@ use std::io::Write;
 use std::path::Path;
 
 pub use model::{
-    clamp_idle_minutes, clamp_upload_mb, clean_device_name, clean_pc_alias, HelperConfig, PairedPc,
-    PanelConfig, RelayConfig, ServiceConfig, WindowState, DEFAULT_IDLE_MINUTES,
-    DEFAULT_MAX_UPLOAD_MB, IDLE_MINUTES_CHOICES, MAX_DEVICE_NAME_CHARS, MAX_PC_ALIAS_CHARS,
-    MAX_UPLOAD_MB_CEILING,
+    clamp_idle_minutes, clamp_upload_mb, clean_device_name, clean_pc_alias, clean_pc_note,
+    clean_tags, HelperConfig, PairedPc, PanelConfig, RelayConfig, ServiceConfig, WindowState,
+    Workspace, DEFAULT_IDLE_MINUTES, DEFAULT_MAX_UPLOAD_MB, IDLE_MINUTES_CHOICES,
+    MAX_DEVICE_NAME_CHARS, MAX_PC_ALIAS_CHARS, MAX_UPLOAD_MB_CEILING,
 };
 
 /// Writes string content to a file atomically via a temporary swap file.
@@ -221,6 +221,7 @@ mod tests {
             address: None,
             alias: None,
             monitor: None,
+            ..PairedPc::default()
         };
         assert_eq!(pc.display_name(), "MINIPC");
         pc.alias = Some("Salon".into());

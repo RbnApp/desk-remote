@@ -2,6 +2,7 @@
 // theirs (copy / paste), and a PC card or row gets a small menu of its own.
 
 import { S, esc, ic, t } from "./core.js";
+import { metaOf } from "./organize.js";
 
 const TEXT_FIELD = 'input:not([type="radio"]):not([type="checkbox"]):not([type="button"]), textarea, [contenteditable="true"]';
 let menu = null;
@@ -20,7 +21,8 @@ function items(pc) {
   const connect = canConnect
     ? `<button role="menuitem" data-act="connect" data-id="${id}">${ic("link")}${t("list.connect")}</button>`
     : `<button role="menuitem" aria-disabled="true" data-act="noop">${ic("power")}${t("list.unavailable")}</button>`;
-  return `${connect}<button role="menuitem" data-act="rename" data-id="${id}">${ic("edit")}${t("list.rename")}</button>
+  const fav = `<button role="menuitem" data-act="fav" data-id="${id}">${ic("star")}${t(metaOf(pc.id).favorite ? "list.fav.remove" : "list.fav.add")}</button>`;
+  return `${connect}${fav}<button role="menuitem" data-act="rename" data-id="${id}">${ic("edit")}${t("list.rename")}</button>
     <button role="menuitem" class="danger" data-act="unpair" data-id="${id}">${ic("x")}${t("list.unpair")}</button>`;
 }
 

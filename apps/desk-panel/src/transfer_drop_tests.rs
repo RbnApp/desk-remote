@@ -116,6 +116,7 @@ fn paired_pc() -> PairedPc {
         address: None,
         alias: None,
         monitor: None,
+        ..PairedPc::default()
     }
 }
 

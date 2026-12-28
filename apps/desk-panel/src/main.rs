@@ -9,6 +9,8 @@ mod idle;
 pub mod incoming;
 #[cfg(feature = "demo")]
 mod incoming_demo;
+mod popout;
+mod relay;
 mod sessions;
 mod shell_menu;
 mod tailnet;
@@ -71,6 +73,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         config_path,
         config: Mutex::new(panel_config),
         sessions,
+        relays: relay::Relays::default(),
         key_grab: Mutex::default(),
         updates,
         incoming,
@@ -102,6 +105,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             }
         })
         .on_window_event(window_state::watcher())
+        .on_window_event(popout::watcher)
         .setup(move |app| {
             window_state::restore(app);
             if let Some(paths) = shell_menu::parse_send_args(&args) {
@@ -142,6 +146,11 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         commands::pc_unpair,
         commands::pc_rename,
         commands::viewer_connect,
+        commands::viewer_attach,
+        commands::pc_set_meta,
+        popout::popout_open,
+        popout::set_transfer_busy,
+        popout::app_quit,
         commands::viewer_disconnect,
         commands::viewer_input,
         commands::viewer_request_keyframe,
@@ -200,6 +209,11 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         commands::pc_unpair,
         commands::pc_rename,
         commands::viewer_connect,
+        commands::viewer_attach,
+        commands::pc_set_meta,
+        popout::popout_open,
+        popout::set_transfer_busy,
+        popout::app_quit,
         commands::viewer_disconnect,
         commands::viewer_input,
         commands::viewer_request_keyframe,

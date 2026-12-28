@@ -61,7 +61,7 @@
     "sub": "{n} PCs · {on} online",
     "add": "Add PC",
     "search": "Search PCs",
-    "search_ph": "Search by PC name…",
+    "search_ph": "Search name, tag or note",
     "filter": {
       "all": "All",
       "label": "Filter by status"
@@ -78,8 +78,8 @@
       "action": "Action"
     },
     "connect": "Connect",
-    "rename": "Rename",
-    "rename_title": "Rename this PC",
+    "rename": "Edit",
+    "rename_title": "Edit PC",
     "rename_label": "PC name",
     "rename_hint": "Only this panel shows the new name. Leave it empty to use the PC's own name ({name}).",
     "rename_save": "Save",
@@ -111,7 +111,20 @@
       "retry": "Try again",
       "settings": "Connection settings"
     },
-    "loading": "Loading PCs"
+    "loading": "Loading PCs",
+    "edit_done": "Saved.",
+    "tags_label": "Tags",
+    "tags_hint": "Separate with commas, up to 8.",
+    "note_label": "Note",
+    "fav": {
+      "add": "Add to favorites",
+      "remove": "Remove from favorites"
+    },
+    "sort": {
+      "label": "Sort",
+      "name": "Name",
+      "recent": "Last connected"
+    }
   },
   "pair": {
     "title": "Add PC",
@@ -291,7 +304,9 @@
     "hostviewonly": {
       "pill": "Watch only (set on that PC)",
       "tip": "The person at {name} allows watching only; input is off."
-    }
+    },
+    "popout": "Move to its own window",
+    "popout_failed": "Could not open a separate window."
   },
   "set": {
     "tabs": {
@@ -671,7 +686,11 @@
       "online": "connected",
       "connecting": "connecting",
       "lost": "disconnected"
-    }
+    },
+    "tx_title": "A file transfer is running",
+    "tx_body": "A transfer with {name} is still running. Closing the tab does not stop it; it continues in the background.",
+    "tx_keep": "Keep the tab",
+    "tx_close": "Close the tab"
   },
   "upd": {
     "title": "Panel updates",
@@ -701,5 +720,38 @@
     "install_failed_hint": "The installer could not be started. Accept the Windows permission prompt and press \"Update\" again.",
     "failed_hint": "Nothing was changed on this PC. Check the internet connection and try again.",
     "progress": "Download progress"
+  },
+  "ws": {
+    "button": "Workspaces",
+    "title": "Workspaces",
+    "empty": "No saved workspace yet.",
+    "name": "Save open tabs as",
+    "save": "Save",
+    "save_hint": "Saving under an existing name replaces it.",
+    "need_tabs": "Connect to one or more PCs to save them as a workspace.",
+    "open": "Open",
+    "delete": "Delete",
+    "close": "Close",
+    "saved": "Workspace “{name}” saved.",
+    "skipped": "{n} PC(s) skipped: removed or not reachable.",
+    "none_left": "Its PCs are no longer paired."
+  },
+  "palette": {
+    "open": "Quick find (Ctrl+K)",
+    "title": "Quick find",
+    "placeholder": "PC, tag or action…",
+    "none": "Nothing matches.",
+    "close": "Close",
+    "connect": "Connect to {name}",
+    "send": "Send a file to {name}",
+    "workspace": "Open workspace: {name}",
+    "workspaces": "Workspaces…",
+    "popout": "Move {name} to its own window"
+  },
+  "quit": {
+    "title": "A file transfer is running",
+    "body": "Quitting Desk-Remote stops the transfer.",
+    "stay": "Keep running",
+    "quit": "Quit anyway"
   }
 }

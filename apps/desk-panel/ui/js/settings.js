@@ -26,8 +26,11 @@ export async function saveSettings(patch) {
       autoUpdate: patch.auto_update ?? null,
       sharedClipboard: patch.shared_clipboard ?? null,
       grabSystemKeys: patch.grab_system_keys ?? null,
+      listSort: patch.list_sort ?? null,
+      workspaces: patch.workspaces ?? null,
     },
   });
+  window.__TAURI__.event.emit("settings-changed").catch(() => {});
   if (patch.language !== undefined) await loadCatalog();
   await applyTheme();
 }

@@ -1,6 +1,7 @@
 // Reusable UI components. Each repeated element is defined exactly once, here.
 
 import { S, esc, ic, t } from "./core.js";
+import { metaOf } from "./organize.js";
 import { inc as incoming } from "./incoming.js";
 
 const UNKNOWN_MINUTES = 4294967295;
@@ -64,7 +65,22 @@ export function UnpairBtn(pc, small) {
   return `<button class="btn${small ? " sm" : ""} icon danger" data-act="unpair" data-id="${esc(pc.id)}" title="${esc(t("list.unpair"))}" aria-label="${esc(`${t("list.unpair")} — ${pc.name}`)}">${ic("x")}</button>`;
 }
 
-/** "Rename" icon button (DAPP-114): the name is kept in the panel only. */
+/** Star toggle: a favorite stays at the top of the list. */
+export function StarBtn(pc) {
+  const on = !!metaOf(pc.id).favorite;
+  const label = t(on ? "list.fav.remove" : "list.fav.add");
+  return `<button class="btn sm icon ghost star" data-act="fav" data-id="${esc(pc.id)}" aria-pressed="${on}" title="${esc(label)}" aria-label="${esc(`${label} — ${pc.name}`)}">${ic("star")}</button>`;
+}
+
+/** Tags and note under a PC's name; nothing when the PC has neither. */
+export function PcNotes(pc) {
+  const { tags = [], note } = metaOf(pc.id);
+  const chips = tags.length ? `<div class="tags">${tags.map((tag) => `<span class="tag">${esc(tag)}</span>`).join("")}</div>` : "";
+  const text = note ? `<div class="note" title="${esc(note)}">${esc(note)}</div>` : "";
+  return chips + text;
+}
+
+/** "Edit" icon button (DAPP-114): name, tags and note are kept in the panel only. */
 export function RenameBtn(pc, small) {
   return `<button class="btn${small ? " sm" : ""} icon" data-act="rename" data-id="${esc(pc.id)}" title="${esc(t("list.rename"))}" aria-label="${esc(`${t("list.rename")} — ${pc.name}`)}">${ic("edit")}</button>`;
 }
@@ -76,12 +92,12 @@ const latency = (pc) => (pc.status === "online" || pc.status === "warning") && p
 export function PcCard(pc) {
   const seen = `<div class="meta">${ic("clock")}${t("last.label")}: ${lastSeen(pc)}${latency(pc)}</div>`;
   const warn = pc.warn ? `<div class="meta w">${ic("alert")}${warnText(pc)}</div>` : "";
-  return `<article class="card" data-pc="${esc(pc.id)}" aria-label="${esc(pc.name)}">${Thumb(pc)}<div class="body"><div class="top"><div class="name" title="${esc(pc.name)}">${esc(pc.name)}</div>${Badge(pc.status)}</div>${warn}${seen}<div class="act">${ConnectBtn(pc)}${SendBtn(pc, false, true)}${RenameBtn(pc)}${UnpairBtn(pc)}</div></div></article>`;
+  return `<article class="card" data-pc="${esc(pc.id)}" aria-label="${esc(pc.name)}">${Thumb(pc)}<div class="body"><div class="top">${StarBtn(pc)}<div class="name" title="${esc(pc.name)}">${esc(pc.name)}</div>${Badge(pc.status)}</div>${PcNotes(pc)}${warn}${seen}<div class="act">${ConnectBtn(pc)}${SendBtn(pc, false, true)}${RenameBtn(pc)}${UnpairBtn(pc)}</div></div></article>`;
 }
 
 export function PcRow(pc) {
   const warn = pc.warn ? `<div class="sub2" style="color:var(--warning)">${warnText(pc)}</div>` : "";
-  return `<tr data-pc="${esc(pc.id)}"><td><div class="name" title="${esc(pc.name)}">${esc(pc.name)}</div>${warn}</td><td>${Badge(pc.status)}</td><td class="sub2">${lastSeen(pc)}${latency(pc)}</td><td class="act"><div class="btn-group">${SendBtn(pc, true)}${ConnectBtn(pc, true)}${RenameBtn(pc, true)}${UnpairBtn(pc, true)}</div></td></tr>`;
+  return `<tr data-pc="${esc(pc.id)}"><td><div class="name-line">${StarBtn(pc)}<div class="name" title="${esc(pc.name)}">${esc(pc.name)}</div></div>${PcNotes(pc)}${warn}</td><td>${Badge(pc.status)}</td><td class="sub2">${lastSeen(pc)}${latency(pc)}</td><td class="act"><div class="btn-group">${SendBtn(pc, true)}${ConnectBtn(pc, true)}${RenameBtn(pc, true)}${UnpairBtn(pc, true)}</div></td></tr>`;
 }
 
 export function StateBlock(icon, title, body, buttons) {
