@@ -2,7 +2,7 @@
 
 use crate::{Link, Plan, MB};
 use desk_error::DeskError;
-use desk_protocol::{FileRejectReason, Message, FILE_CHUNK_MAX};
+use desk_protocol::{FileRejectReason, Message, FILE_CHUNK};
 use desk_transport::Session;
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -123,7 +123,7 @@ fn digest(path: &Path, cancel: &AtomicBool) -> Result<[u8; 32], SendError> {
     let io = |e: std::io::Error| SendError::Io(e.to_string());
     let mut file = File::open(path).map_err(io)?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; FILE_CHUNK_MAX];
+    let mut buf = vec![0u8; FILE_CHUNK];
     loop {
         if cancel.load(Ordering::SeqCst) {
             return Err(SendError::Cancelled);
@@ -268,7 +268,7 @@ fn stream(
     let mut src = File::open(&file.path).map_err(|e| SendError::Io(e.to_string()))?;
     src.seek(SeekFrom::Start(from))
         .map_err(|e| SendError::Io(e.to_string()))?;
-    let mut buf = vec![0u8; FILE_CHUNK_MAX];
+    let mut buf = vec![0u8; FILE_CHUNK];
     let mut sent = from;
     progress(SendProgress {
         sent,
@@ -280,15 +280,14 @@ fn stream(
         }
         // The receiver may abort at any time (cancel, disk full, limit exceeded).
         if let Some(msg) = link
-            .recv(Duration::from_millis(1))
+            .recv(Duration::ZERO)
             .map_err(SendError::net)?
         {
             if let Some(err) = abort_reason(&msg, id) {
                 return Err(err);
             }
         }
-        let want = usize::try_from((file.size - sent).min(FILE_CHUNK_MAX as u64))
-            .unwrap_or(FILE_CHUNK_MAX);
+        let want = usize::try_from((file.size - sent).min(FILE_CHUNK as u64)).unwrap_or(FILE_CHUNK);
         let n = src
             .read(&mut buf[..want])
             .map_err(|e| SendError::Io(e.to_string()))?;
@@ -296,9 +295,9 @@ fn stream(
             return Err(SendError::Io("file changed while sending".to_string()));
         }
         link.send(&Message::FileChunk {
-                transfer_id: id.clone(),
-                offset: sent,
-                data: buf[..n].to_vec(),
+            transfer_id: id.clone(),
+            offset: sent,
+            data: buf[..n].to_vec(),
         })
         .map_err(SendError::net)?;
         sent += n as u64;

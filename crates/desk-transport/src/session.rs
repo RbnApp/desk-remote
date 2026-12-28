@@ -238,16 +238,26 @@ impl Session {
             self.plain_buf.drain(..used);
             return Ok(Some(msg));
         }
-        // Put back whatever idle timeout the owner configured (not a fixed default).
-        let previous = self.stream.read_timeout().map_err(DeskError::Io)?;
-        self.stream
-            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))
-            .map_err(DeskError::Io)?;
         let mut probe = [0u8; 1];
-        let probed = self.stream.peek(&mut probe);
-        self.stream
-            .set_read_timeout(previous)
-            .map_err(DeskError::Io)?;
+        let probed = if wait.is_zero() {
+            // Only what already arrived: Windows rounds a short read timeout up to its
+            // timer step (about 15 ms), far too long to spend between two file chunks.
+            self.stream.set_nonblocking(true).map_err(DeskError::Io)?;
+            let probed = self.stream.peek(&mut probe);
+            self.stream.set_nonblocking(false).map_err(DeskError::Io)?;
+            probed
+        } else {
+            // Put back whatever idle timeout the owner configured (not a fixed default).
+            let previous = self.stream.read_timeout().map_err(DeskError::Io)?;
+            self.stream
+                .set_read_timeout(Some(wait.max(Duration::from_millis(1))))
+                .map_err(DeskError::Io)?;
+            let probed = self.stream.peek(&mut probe);
+            self.stream
+                .set_read_timeout(previous)
+                .map_err(DeskError::Io)?;
+            probed
+        };
         match probed {
             Ok(0) => Err(DeskError::Transport("Peer disconnected".to_string())),
             Ok(_) => self.recv().map(Some),

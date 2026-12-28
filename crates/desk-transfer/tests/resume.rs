@@ -130,9 +130,17 @@ fn an_interrupted_folder_continues_where_it_stopped() {
 
     // A second copy does not replace the first one.
     let mut link = Loop::new(&mut receiver);
-    send_plan(&mut link, &desk_transfer::plan(&source, None, None).unwrap(), &cancel, |_| {})
-        .unwrap();
-    assert_eq!(link.saved.as_deref(), Some(inbox.join("proj (2)").as_path()));
+    send_plan(
+        &mut link,
+        &desk_transfer::plan(&source, None, None).unwrap(),
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        link.saved.as_deref(),
+        Some(inbox.join("proj (2)").as_path())
+    );
 }
 
 #[test]
@@ -154,7 +162,10 @@ fn a_changed_file_starts_again_and_cancel_deletes_the_partial() {
     let mut link = Loop::new(&mut receiver);
     send_plan(&mut link, &first, &cancel, |_| {}).unwrap();
     assert_eq!(link.chunk_bytes, 3 * CHUNK as u64);
-    assert_eq!(std::fs::read(inbox.join("a.bin")).unwrap(), pattern(3 * CHUNK, 4));
+    assert_eq!(
+        std::fs::read(inbox.join("a.bin")).unwrap(),
+        pattern(3 * CHUNK, 4)
+    );
 
     write(&source, &pattern(3 * CHUNK, 5));
     let mut link = Loop::new(&mut receiver);
@@ -162,7 +173,11 @@ fn a_changed_file_starts_again_and_cancel_deletes_the_partial() {
     let second = plan(&source, None, None).unwrap();
     assert!(send_plan(&mut link, &second, &cancel, |_| {}).is_err());
     receiver.abort();
-    assert_eq!(leftovers(&inbox).len(), 1, "only the first version's partial is left");
+    assert_eq!(
+        leftovers(&inbox).len(),
+        1,
+        "only the first version's partial is left"
+    );
 }
 
 #[test]
@@ -171,7 +186,17 @@ fn names_that_leave_the_folder_are_refused() {
     let inbox = tmp.path().join("inbox");
     let mut receiver = Receiver::new(inbox.clone(), 1);
     let bad = [
-        "..", "../x", "a/../../x", "/abs", r"C:\x", r"a\b", "a//b", "CON", "a/nul.txt", "a:s", "x.",
+        "..",
+        "../x",
+        "a/../../x",
+        "/abs",
+        r"C:\x",
+        r"a\b",
+        "a//b",
+        "CON",
+        "a/nul.txt",
+        "a:s",
+        "x.",
     ];
     for name in bad {
         let dirs = vec![name.to_string()];

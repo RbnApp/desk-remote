@@ -25,14 +25,19 @@ Any subsystem that touches OS resources, networking, configuration, or identity 
 | 10 | **Version** | `crates/desk-version` | Root `VERSION` single-source integration, build hash | Hardcoded version numbers across crates |
 | 11 | **Service & Process Lifecycle** | `crates/desk-service-core`| Windows Service dispatcher, session helper spawning | Spawning unmanaged child processes, manual `taskkill` |
 | 12 | **Theme** | `crates/desk-theme` (tokens: `design/tokens/themes.json`) | Palette/mode token resolution, light/dark/system | Hardcoded colors (hex/rgb) in UI code, ad-hoc palettes, per-file theme logic |
-| 13 | **File transfer** | `crates/desk-transfer` | File names, `.partial` + SHA-256 receive, send with limit check, free-space check | Writing received files or checking upload limits anywhere else |
+| 13 | **File transfer** | `crates/desk-transfer` | File names and remote paths, folder plans, `.partial` + SHA-256 receive with resume, send with limit check, free-space check, remote listing and fetch | Writing received files or checking upload limits anywhere else |
 | 14 | **Updates** | `crates/desk-update` | Latest GitHub Release of `RbnApp/desk-remote`, semver compare, download + SHA-256 check against `SHA256SUMS.txt`, one `UpdateStatus` | Fetching or applying releases anywhere else; running an installer whose hash was not verified |
 
 ---
 
 Updates (row 14) have one contract: `desk_update::Updater` (`check`, `download`, `status`) per component, so each one replaces only its own files. The agent service checks at start and every `AGENT_CHECK_INTERVAL` (6 h), waits until no viewer is connected, then runs the verified `DeskRemote-Agent-Setup-<ver>.exe /S` as a separate process; the installer keeps the old exe as a backup and restores it if the swap or the service registration fails. The service is registered with delayed automatic start, and the tray helper is started by the service for the console session at service start and on every logon (§3.11).
 
-File transfer (row 13) is one rule set for every receiver: the panel's own host asks its user first, the unattended agent hands the file to the session helper, and both use `desk_transfer::Receiver`. The only limit is `max_upload_mb` (default 100, 1..=1024) in `desk-config`.
+File transfer (row 13) is one rule set for every receiver: the panel's own host asks its user first, the unattended agent hands the file to the session helper, and both use `desk_transfer::Receiver`. The only limit is `max_upload_mb` (default 100, 1..=1024) in `desk-config`; for a folder it applies to the total.
+
+- **Folders**: the sender walks the tree once, never follows links or junctions, and announces it (`FileBatch`); every relative path is checked again by the receiver.
+- **Resume**: a lost connection keeps the partial file; sending the same transfer id again continues at the offset the receiver reports (`FileResume`). A changed source starts over, and the final SHA-256 covers the whole file.
+- **Fetch from the PC** (`FileList`, `FileFetch`): only for a paired panel that has control, not in view-only mode, on a locked desktop or with the agent's "remote files" setting off. The files are read by the signed-in user's helper, never by the service account, and every fetch is named on the tray and in the audit log.
+- **Priority**: picture and input come first. The service paces transfers in both directions (`desk-service-core/src/pace.rs`) by the queue that the video probes measure; a busy picture leaves a transfer about a fifth of the line. Nothing is limited while no panel is watching.
 
 ---
 

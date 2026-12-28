@@ -182,6 +182,8 @@ pub struct FileEntry {
 
 /// Largest payload of one [`Message::FileChunk`] (256 KiB).
 pub const FILE_CHUNK_MAX: usize = 256 * 1024;
+/// Size a sender cuts files into: small, so a chunk does not hold a slow line for long.
+pub const FILE_CHUNK: usize = 32 * 1024;
 
 /// Why a receiver refused a [`Message::FileOffer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

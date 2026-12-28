@@ -15,8 +15,10 @@ use desk_crypto::{DeviceIdentity, PairingManager, TrustStore};
 use desk_ipc::{pipe_access_sddl, IpcClient, IpcConnection, IpcMessage, IpcServer};
 use desk_paths::DeskPaths;
 use desk_protocol::{ClipboardMessage, InputPayload, Message};
-use desk_service_core::{HostOptions, Hub, ServiceHost};
-use desk_transport::{connect, PeerTarget, SlowLink};
+use desk_service_core::{FileShare, HostOptions, Hub, ServiceHost};
+use desk_transfer::{fetch_into, new_transfer_id, plan, send_plan, Handled, Receiver, SendError};
+use desk_transport::{connect, PeerTarget, Session, SlowLink};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,13 +35,21 @@ fn helper(
     clock: Instant,
     done: &AtomicBool,
     got: &Mutex<Received>,
+    received: PathBuf,
 ) {
+    // The file halves of the real session helper.
+    let mut inbox = Receiver::new(received, 1024);
+    let mut share = FileShare::new(conn.clone());
     let (mut watching, mut key, mut since_key) = (false, false, 0u32);
     let (mut bps, mut fps, mut held) = (SOURCE_BPS, FPS, None::<Instant>);
     let mut next = Instant::now();
     let mut copied = Instant::now();
     while !done.load(Ordering::SeqCst) {
         match conn.recv_timeout(Duration::from_millis(3)) {
+            Ok(Some(IpcMessage::Wire(wire))) if share.handle(&wire) => {}
+            Ok(Some(IpcMessage::FileCredit { transfer_id, bytes })) => {
+                share.credit(&transfer_id, bytes);
+            }
             Ok(Some(IpcMessage::Wire(Message::ViewerJoin))) => {
                 (watching, key) = (true, true);
                 hub.on_helper_message(IpcMessage::Wire(Message::VideoConfig {
@@ -81,6 +91,17 @@ fn helper(
                     delay_ms: clock.elapsed().as_secs_f64() * 1000.0 - sent,
                     bytes: 0,
                 });
+            }
+            Ok(Some(IpcMessage::Wire(other))) => {
+                let reply = inbox.open(&other).or_else(|| match inbox.handle(&other) {
+                    Handled::Saved { reply, .. }
+                    | Handled::Failed { reply }
+                    | Handled::Reply { reply } => Some(reply),
+                    Handled::Nothing | Handled::Progress { .. } => None,
+                });
+                if let Some(reply) = reply {
+                    hub.on_helper_message(IpcMessage::Wire(reply));
+                }
             }
             _ => {}
         }
@@ -131,8 +152,10 @@ struct Received {
 
 struct Rig {
     _host: ServiceHost,
-    _work: tempfile::TempDir,
+    work: tempfile::TempDir,
     link: SlowLink,
+    identity: DeviceIdentity,
+    trust: TrustStore,
     clock: Instant,
     got: Arc<Mutex<Received>>,
     done: Arc<AtomicBool>,
@@ -140,6 +163,11 @@ struct Rig {
 
 impl Rig {
     fn start(bits_per_sec: u64) -> Self {
+        Self::with_link(bits_per_sec, false)
+    }
+
+    /// `shared`: every connection waits in one queue per direction.
+    fn with_link(bits_per_sec: u64, shared: bool) -> Self {
         let work = tempfile::tempdir().unwrap();
         let paths = DeskPaths::custom(work.path().join("system"), work.path().join("user"));
         paths.mark_panel_pc().unwrap();
@@ -161,28 +189,40 @@ impl Rig {
         let service_end = server.accept(Duration::from_secs(5)).unwrap().unwrap();
         let helper_end = client.join().unwrap().unwrap();
         let hub = Arc::clone(host.hub());
-        hub.attach_helper(service_end);
+        hub.attach_helper(service_end.clone());
+        // What the service's pipe reader does: the helper's file replies arrive here.
+        let replies = Arc::clone(&hub);
+        std::thread::spawn(move || {
+            while let Ok(msg) = service_end.recv_timeout(Duration::from_millis(100)) {
+                if let Some(msg) = msg {
+                    replies.on_helper_message(msg);
+                }
+            }
+        });
 
         let clock = Instant::now();
         let got: Arc<Mutex<Received>> = Arc::default();
         let seen = Arc::clone(&got);
         let done = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&done);
-        std::thread::spawn(move || helper(&hub, &helper_end, clock, &stop, &seen));
+        let received = work.path().join("received");
+        std::thread::spawn(move || helper(&hub, &helper_end, clock, &stop, &seen, received));
 
-        let link = SlowLink::start(host.port().unwrap(), bits_per_sec).unwrap();
+        let start = if shared {
+            SlowLink::start_shared
+        } else {
+            SlowLink::start
+        };
+        let link = start(host.port().unwrap(), bits_per_sec).unwrap();
         let code = host
             .hub()
             .with_pairing(PairingManager::create_pairing_code)
             .unwrap();
         let mut trust = TrustStore::open(&work.path().join("viewer-trust.json")).unwrap();
         let mut session = connect(PeerTarget::loopback(link.port())).unwrap();
+        let identity = DeviceIdentity::generate().unwrap();
         session
-            .authenticate_as_client(
-                &DeviceIdentity::generate().unwrap(),
-                &mut trust,
-                Some(&code),
-            )
+            .authenticate_as_client(&identity, &mut trust, Some(&code))
             .unwrap();
         session.send(&Message::ViewerJoin).unwrap();
         session.send(&Message::RequestKeyframe).unwrap();
@@ -265,12 +305,23 @@ impl Rig {
         });
         Self {
             _host: host,
-            _work: work,
+            work,
             link,
+            identity,
+            trust,
             clock,
             got,
             done,
         }
+    }
+
+    /// Another connection of the same panel, through the same line.
+    fn connect(&mut self) -> Session {
+        let mut session = connect(PeerTarget::loopback(self.link.port())).unwrap();
+        session
+            .authenticate_as_client(&self.identity, &mut self.trust, None)
+            .unwrap();
+        session
     }
 
     /// Prints what arrived between `from` and now.
@@ -370,4 +421,72 @@ fn slow_link_table() {
     rig.link.set_rate(20_000_000);
     let took = rig.recovery(opened, 8_000_000.0, Duration::from_secs(60));
     println!("recovery 1 -> 20 Mbit/s to 8 Mbit/s delivered: {took:?} s");
+}
+
+/// One transfer of `bytes` while the picture and the input keep running.
+fn during_transfer(mbit: u64, upload: bool) {
+    let mut rig = Rig::with_link(mbit * 1_000_000, true);
+    let what = if upload { "upload" } else { "fetch" };
+    std::thread::sleep(Duration::from_secs(8));
+    let from = rig.clock.elapsed();
+    std::thread::sleep(Duration::from_secs(12));
+    rig.report(&format!("{mbit} Mbit/s, before {what}"), from);
+
+    let source = rig.work.path().join("big.bin");
+    // About 25 seconds of the whole line.
+    // An unlimited link (`0`) gets a file it cannot finish in the measured time.
+    let size = if mbit == 0 {
+        1_000_000_000
+    } else {
+        mbit * 1_000_000 / 8 * 25
+    };
+    std::fs::write(&source, vec![3u8; size as usize]).unwrap();
+    let into = rig.work.path().join("fetched");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut session = rig.connect();
+    let stop = Arc::clone(&cancel);
+    let worker = std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut moved = 0;
+        let result: Result<(), SendError> = if upload {
+            let plan = plan(&source, Some(1024), None).unwrap();
+            send_plan(&mut session, &plan, &stop, |p| moved = p.sent)
+        } else {
+            let mut receiver = Receiver::new(into, 1024);
+            fetch_into(
+                &mut session,
+                &mut receiver,
+                &new_transfer_id(),
+                source.to_str().unwrap(),
+                &stop,
+                |p| moved = p.sent,
+            )
+            .map(drop)
+        };
+        (result, moved, started.elapsed())
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let from = rig.clock.elapsed();
+    std::thread::sleep(Duration::from_secs(18));
+    rig.report(&format!("{mbit} Mbit/s, during {what}"), from);
+    cancel.store(true, Ordering::SeqCst);
+    let (result, moved, took) = worker.join().unwrap();
+    println!(
+        "  {what}: {:.2} Mbit/s on average over {:.0} s ({result:?})",
+        moved as f64 * 8.0 / took.as_secs_f64() / 1e6,
+        took.as_secs_f64()
+    );
+}
+
+#[test]
+#[ignore = "three minute measurement"]
+fn transfer_beside_the_picture() {
+    println!(
+        "| link | delay median ms | delay p95 ms | fps | Mbit/s | ping median ms | ping p95 ms |"
+    );
+    println!("|---|---|---|---|---|---|---|");
+    for mbit in [3, 8, 30, 0] {
+        during_transfer(mbit, true);
+        during_transfer(mbit, false);
+    }
 }

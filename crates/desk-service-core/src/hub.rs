@@ -5,7 +5,7 @@
 //! routing rules unit-testable.
 
 use crate::control::Control;
-use crate::link_rate::{LinkEstimator, Rate};
+use crate::link_rate::{LinkEstimator, Load, Rate};
 use crate::transfer::TransferState;
 use desk_crypto::{DeviceIdentity, PairingManager, PAIRING_CODE_TTL};
 use desk_ipc::{
@@ -1051,6 +1051,16 @@ impl Hub {
             .viewers
             .get(&id)
             .map(|v| Arc::clone(&v.link))
+    }
+
+    /// The most loaded link to a watching panel; a transfer gives way to it.
+    pub(crate) fn link_load(&self, now: std::time::Instant) -> Option<Load> {
+        lock(&self.state)
+            .viewers
+            .values()
+            .filter(|v| v.joined)
+            .filter_map(|v| lock(&v.link).load(now))
+            .max_by_key(|load| load.queue)
     }
 
     /// Tells the media helper how fast to encode when the slowest watching link changed.

@@ -36,10 +36,7 @@ impl Window {
     fn take(&self, len: usize) -> bool {
         let mut used = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
         while *used > 0 && *used + len > WINDOW && !self.closed.load(Ordering::SeqCst) {
-            used = self
-                .changed
-                .wait(used)
-                .unwrap_or_else(|p| p.into_inner());
+            used = self.changed.wait(used).unwrap_or_else(|p| p.into_inner());
         }
         *used += len;
         !self.closed.load(Ordering::SeqCst)

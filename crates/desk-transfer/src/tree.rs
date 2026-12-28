@@ -37,7 +37,11 @@ fn io(e: std::io::Error) -> SendError {
 /// Lists what `path` consists of. Junctions and symbolic links are never followed: one below a
 /// folder is left out, one given directly is refused. Fails with [`SendError::TooLarge`] when
 /// the total is over `max_mb` (`None`: the receiver alone decides).
-pub fn plan(path: &Path, max_mb: Option<u32>, transfer_id: Option<String>) -> Result<Plan, SendError> {
+pub fn plan(
+    path: &Path,
+    max_mb: Option<u32>,
+    transfer_id: Option<String>,
+) -> Result<Plan, SendError> {
     let meta = std::fs::symlink_metadata(path).map_err(io)?;
     if meta.file_type().is_symlink() {
         return Err(SendError::Failed("is_link".to_string()));

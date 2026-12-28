@@ -517,9 +517,10 @@ mod agent {
                             }
                         }
                         IpcMessage::FileIncoming { peer_name, .. } => announced.push(peer_name),
-                        IpcMessage::Wire(other) if receiver.open(&other).is_some_and(|reply| {
-                            helper_end.send(&IpcMessage::Wire(reply)).is_ok()
-                        }) => {}
+                        IpcMessage::Wire(other)
+                            if receiver.open(&other).is_some_and(|reply| {
+                                helper_end.send(&IpcMessage::Wire(reply)).is_ok()
+                            }) => {}
                         IpcMessage::Wire(other) => match receiver.handle(&other) {
                             Handled::Saved { reply, .. }
                             | Handled::Failed { reply }
@@ -609,7 +610,11 @@ mod agent {
 
     fn assert_tree(at: &Path, files: &[(&str, Vec<u8>)]) {
         for (rel, data) in files {
-            assert_eq!(sha(&std::fs::read(at.join(rel)).unwrap()), sha(data), "{rel}");
+            assert_eq!(
+                sha(&std::fs::read(at.join(rel)).unwrap()),
+                sha(data),
+                "{rel}"
+            );
         }
     }
 
@@ -645,6 +650,67 @@ mod agent {
         });
         assert_eq!(before + sent, plan.bytes, "nothing was sent twice");
         assert_tree(&agent.dir.join("proj"), &files);
+        agent.finish();
+    }
+
+    /// Run: `cargo test -p desk-service-core --release --test transfer_e2e large -- --ignored
+    /// --nocapture`; `TEMP` decides where the gigabytes are written.
+    #[test]
+    #[ignore = "writes several gigabytes"]
+    fn large_file_and_many_files() {
+        let agent = start_agent(1024, true);
+        let never = AtomicBool::new(false);
+        let big = agent.rig.work.path().join("big.bin");
+        let block: Vec<u8> = (0..1_000_000u32).map(|n| (n % 251) as u8).collect();
+        let mut file = std::fs::File::create(&big).unwrap();
+        for _ in 0..1000 {
+            std::io::Write::write_all(&mut file, &block).unwrap();
+        }
+        drop(file);
+        let many = agent.rig.work.path().join("many");
+        for n in 0..1000usize {
+            let dir = many.join(format!("d{}", n % 10));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("f{n}.bin")), &block[..1000 + n * 40]).unwrap();
+        }
+
+        for source in [&big, &many] {
+            let started = std::time::Instant::now();
+            let plan = plan(source, Some(1024), None).unwrap();
+            let mut link = agent.rig.client().unwrap();
+            send_plan(&mut link, &plan, &never, |_| {}).unwrap();
+            let secs = started.elapsed().as_secs_f64();
+            println!(
+                "{} files, {} bytes: {secs:.1} s, {:.0} MB/s",
+                plan.files.len(),
+                plan.bytes,
+                plan.bytes as f64 / secs / 1e6
+            );
+            let landed = agent.dir.join(source.file_name().unwrap());
+            for file in &plan.files {
+                let at = if source.is_file() {
+                    landed.clone()
+                } else {
+                    landed.join(&file.rel)
+                };
+                let sent = std::fs::read(&file.path).unwrap();
+                assert_eq!(sha(&std::fs::read(at).unwrap()), sha(&sent));
+            }
+        }
+        let mut panel = Panel::join(&agent.rig);
+        let parent = big.parent().unwrap().to_str().unwrap().to_string();
+        until("the viewer never got control", || {
+            panel.list(&parent).1.is_none()
+        });
+        let started = std::time::Instant::now();
+        let got = panel
+            .fetch(&big, &agent.rig.work.path().join("fetched"))
+            .unwrap();
+        println!("fetch 1 GB: {:.1} s", started.elapsed().as_secs_f64());
+        assert_eq!(
+            sha(&std::fs::read(got).unwrap()),
+            sha(&std::fs::read(&big).unwrap())
+        );
         agent.finish();
     }
 
@@ -706,7 +772,7 @@ mod agent {
         }
 
         fn fetch(&mut self, path: &Path, into: &Path) -> Result<PathBuf, SendError> {
-            let mut receiver = Receiver::new(into.to_path_buf(), 100);
+            let mut receiver = Receiver::new(into.to_path_buf(), 1024);
             fetch_into(
                 &mut self.connect(),
                 &mut receiver,

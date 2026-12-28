@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 const FIRST_MESSAGE_WAIT: Duration = Duration::from_millis(500);
 /// How often the writer of a watching viewer checks for the end of the connection.
 const WATCH_SLICE: Duration = Duration::from_millis(5);
+/// How often the link is probed while a transfer runs, so it can give way on a still screen.
+const PROBE_EVERY: Duration = Duration::from_millis(100);
 /// The same while a viewer is connected but not watching.
 const IDLE_SLICE: Duration = Duration::from_millis(100);
 
@@ -124,9 +126,9 @@ fn serve_viewer(
     if first.as_ref().is_some_and(|m| m.transfer_id().is_some()) {
         let sender = peer_name.as_deref().unwrap_or("?");
         return match first {
-            Some(
-                request @ (Message::FileList { .. } | Message::FileFetch { .. }),
-            ) => crate::remote::serve(&mut session, hub, stop, request, sender, &device_id),
+            Some(request @ (Message::FileList { .. } | Message::FileFetch { .. })) => {
+                crate::remote::serve(&mut session, hub, stop, request, sender, &device_id)
+            }
             Some(offer) => crate::transfer::serve(&mut session, hub, stop, offer, sender),
             None => Ok(()),
         };
@@ -253,6 +255,7 @@ fn write_loop(
         writer.send(&Message::Ping { ts })?;
     }
     let mut outbox = Outbox::default();
+    let mut probed = Instant::now();
     let queue = |outbox: &mut Outbox, msg| {
         if outbox.push(msg) {
             inbound
@@ -266,6 +269,15 @@ fn write_loop(
         } else {
             IDLE_SLICE
         };
+        if probed.elapsed() >= PROBE_EVERY
+            && inbound.watching.load(Ordering::SeqCst)
+            && inbound.hub.transfers().busy()
+        {
+            probed = Instant::now();
+            if let Ok(ts) = inbound.link.lock().map(|mut l| l.on_sent(probed, 0)) {
+                writer.send(&Message::Ping { ts })?;
+            }
+        }
         let mut closed = false;
         match rx.recv_timeout(slice) {
             Ok(msg) => queue(&mut outbox, msg),

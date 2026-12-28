@@ -3,7 +3,8 @@
 //! hosts), so a panel never sees more than that user does.
 
 use crate::hub::Hub;
-use crate::transfer::drain;
+use crate::pace::Pacer;
+use crate::transfer::{drain, give_way};
 use desk_error::{DeskError, DeskResult};
 use desk_ipc::{IpcMessage, PeerActivityKind};
 use desk_protocol::{FileRejectReason, Message};
@@ -58,6 +59,8 @@ pub(crate) fn serve(
                     let mut link = Gated {
                         session,
                         allowed: &allowed,
+                        hub,
+                        pacer: Pacer::default(),
                     };
                     let cancel = AtomicBool::new(false);
                     if let Err(err) = serve_fetch(&mut link, &id, path, &cancel) {
@@ -126,12 +129,14 @@ fn relay(
             return session.send(&reject(id, FileRejectReason::NoAnswer));
         }
         let mut last = Instant::now();
+        let mut pacer = Pacer::default();
         while allowed() && last.elapsed() < IDLE_TIMEOUT {
             match replies.recv_timeout(SLICE) {
                 Ok(reply) => {
                     last = Instant::now();
                     session.send(&reply)?;
                     if let Message::FileChunk { data, .. } = &reply {
+                        give_way(&mut pacer, hub, data.len());
                         to_helper(IpcMessage::FileCredit {
                             transfer_id: id.to_string(),
                             bytes: u32::try_from(data.len()).unwrap_or(u32::MAX),
@@ -168,6 +173,8 @@ fn relay(
 struct Gated<'a> {
     session: &'a mut Session,
     allowed: &'a dyn Fn() -> bool,
+    hub: &'a Hub,
+    pacer: Pacer,
 }
 
 impl Link for Gated<'_> {
@@ -175,7 +182,11 @@ impl Link for Gated<'_> {
         if !(self.allowed)() {
             return Err(DeskError::Protocol("file access was withdrawn".to_string()));
         }
-        self.session.send(msg)
+        self.session.send(msg)?;
+        if let Message::FileChunk { data, .. } = msg {
+            give_way(&mut self.pacer, self.hub, data.len());
+        }
+        Ok(())
     }
 
     fn recv(&mut self, timeout: Duration) -> DeskResult<Option<Message>> {

@@ -437,7 +437,9 @@ impl Receiver {
                     reply: failure(&id, "disk_full"),
                 };
             }
-            return Handled::Reply { reply: success(&id) };
+            return Handled::Reply {
+                reply: success(&id),
+            };
         }
         self.batch = None;
         // The name is claimed atomically, so a concurrent transfer cannot take it and the
@@ -500,7 +502,10 @@ fn remove_stale(dir: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        let ours = entry.file_name().to_string_lossy().starts_with(RESUME_PREFIX);
+        let ours = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(RESUME_PREFIX);
         let old = ours
             && entry.metadata().is_ok_and(|m| {
                 !m.file_type().is_symlink()

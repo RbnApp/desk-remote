@@ -9,6 +9,11 @@ only when the owner asks for a build. See [release flow](docs/architecture/relea
 - The picture follows the speed of the connection: on a slow line the PC lowers the bitrate (and, if needed, the frame rate) instead of letting old frames pile up, and raises it again when the line opens. Keys, mouse and cursor no longer wait behind video. Both ends need this version.
 - A dropped session comes back by itself: quick retries first, then every 10 seconds for 10 minutes, long enough for the other PC to restart. The screen counts down to the next attempt and has "Retry now" and "Give up". It connects as soon as the PC is seen online again, keeps the control switch, and does not retry after a refusal, a removed pairing or a disconnect by the owner of the PC.
 - Shared clipboard: text copied on the panel or on the controlled PC is available on both (up to 1 MiB). It works only for the focused tab with control on, never in view-only mode or on the lock/UAC screen, and skips content that password managers keep out of clipboard history. "Shared clipboard" can be turned off in the panel and in the agent's Settings window.
+- Folders can be sent, with their subfolders and one progress bar; shortcuts and junctions are not followed.
+- Files and folders can be fetched from the remote PC: the "Files" button of a session lists its drives and folders. It needs control, is off in view-only mode, can be turned off in the agent's Settings window, and every fetch is shown on the tray and logged. Both ends need this version.
+- Files and folders can be dropped on the remote screen.
+- Transfers show the time left and continue where they stopped after a dropped connection.
+- Picture and input stay smooth during a transfer: it slows down when the line gets crowded.
 - Releases announce which optional messages they understand, so a panel and an agent of different releases stay connected.
 
 **Fixed**

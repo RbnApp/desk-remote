@@ -72,6 +72,14 @@ impl Rate {
     }
 }
 
+/// What a transfer has to share the link with.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Load {
+    /// How long data waits on the way to the viewer, beyond the empty link.
+    pub queue: Duration,
+    pub video_bytes_per_sec: f64,
+}
+
 struct Probe {
     id: u64,
     sent: Instant,
@@ -158,6 +166,23 @@ impl LinkEstimator {
         {
             self.delivered.pop_front();
         }
+    }
+
+    /// What the link to the viewer carries now; `None` for a viewer that never echoed.
+    pub fn load(&self, now: Instant) -> Option<Load> {
+        let base = self.base()?;
+        let over = |d: Duration| d.saturating_sub(base);
+        let standing = self.delays.iter().map(|(_, d)| over(*d)).min();
+        let waiting = self
+            .unanswered
+            .front()
+            .map(|p| over(now.saturating_duration_since(p.sent)));
+        Some(Load {
+            queue: standing
+                .unwrap_or_default()
+                .max(waiting.unwrap_or_default()),
+            video_bytes_per_sec: self.delivery_bps().unwrap_or_default() / 8.0,
+        })
     }
 
     fn base(&self) -> Option<Duration> {

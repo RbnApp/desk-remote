@@ -3,6 +3,7 @@
 //! user's context (the unattended agent).
 
 use crate::hub::Hub;
+use crate::pace::Pacer;
 use desk_config::DEFAULT_MAX_UPLOAD_MB;
 use desk_error::DeskResult;
 use desk_ipc::IpcMessage;
@@ -132,6 +133,11 @@ impl TransferState {
         lock(&self.routes).remove(id);
     }
 
+    /// Whether a transfer is running now.
+    pub(crate) fn busy(&self) -> bool {
+        lock(&self.active).is_some()
+    }
+
     pub(crate) fn claim(&self, id: &str) -> Option<Slot<'_>> {
         let mut active = lock(&self.active);
         if active.is_some() {
@@ -164,8 +170,8 @@ trait Sink {
     fn offer(&mut self, offer: &Offer, peer_name: &str) -> Result<(), FileRejectReason>;
     /// Feeds the sender's messages; `Some(reply)` goes back to it.
     fn data(&mut self, msg: &Message) -> Option<Message>;
-    /// A reply produced elsewhere (the helper), if one arrived.
-    fn reply(&mut self) -> Option<Message>;
+    /// A reply produced elsewhere (the helper), waiting up to `wait` for one.
+    fn reply(&mut self, wait: Duration) -> Option<Message>;
     /// The sender cancelled.
     fn abort(&mut self);
     /// The connection is gone: a resumable transfer keeps what arrived.
@@ -224,7 +230,7 @@ pub(crate) fn serve(
     session.send(&Message::FileAccept {
         transfer_id: offer.id.clone(),
     })?;
-    pump(session, sink.as_mut(), &offer.id, batch, stop)
+    pump(hub, session, sink.as_mut(), &offer.id, batch, stop)
 }
 
 /// Offered file name made safe to log and show: control characters dropped, length capped.
@@ -253,7 +259,14 @@ fn is_final(reply: &Message, batch: bool) -> bool {
         )
 }
 
+/// Waits as long as `bytes` of a transfer must, so picture and input stay ahead of it.
+pub(crate) fn give_way(pacer: &mut Pacer, hub: &Hub, bytes: usize) {
+    let now = Instant::now();
+    std::thread::sleep(pacer.delay(now, hub.link_load(now), bytes));
+}
+
 fn pump(
+    hub: &Hub,
     session: &mut Session,
     sink: &mut dyn Sink,
     id: &str,
@@ -261,8 +274,12 @@ fn pump(
     stop: &AtomicBool,
 ) -> DeskResult<()> {
     let mut last_data = Instant::now();
+    let mut pacer = Pacer::default();
+    // Non-zero while the sender is waiting for the receiver, so that answer is not left
+    // lying while this thread waits for the sender.
+    let mut answer_due = Duration::ZERO;
     while !stop.load(Ordering::SeqCst) {
-        if let Some(reply) = sink.reply() {
+        if let Some(reply) = sink.reply(std::mem::take(&mut answer_due)) {
             last_data = Instant::now();
             let sent = session.send(&reply);
             if is_final(&reply, batch) {
@@ -293,6 +310,13 @@ fn pump(
         if matches!(msg, Message::FileCancel { .. }) {
             sink.abort();
             return Ok(());
+        }
+        // Reading on slowly is what slows the sender down.
+        if let Message::FileChunk { data, .. } = &msg {
+            give_way(&mut pacer, hub, data.len());
+        }
+        if !matches!(msg, Message::FileChunk { .. }) {
+            answer_due = SLICE;
         }
         if let Some(reply) = sink.data(&msg) {
             session.send(&reply)?;
@@ -387,14 +411,14 @@ impl Sink for LocalSink<'_> {
 
     fn data(&mut self, msg: &Message) -> Option<Message> {
         match self.receiver.handle(msg) {
-            Handled::Failed { reply }
-            | Handled::Saved { reply, .. }
-            | Handled::Reply { reply } => Some(reply),
+            Handled::Failed { reply } | Handled::Saved { reply, .. } | Handled::Reply { reply } => {
+                Some(reply)
+            }
             Handled::Nothing | Handled::Progress { .. } => None,
         }
     }
 
-    fn reply(&mut self) -> Option<Message> {
+    fn reply(&mut self, _wait: Duration) -> Option<Message> {
         None
     }
 
@@ -460,8 +484,8 @@ impl Sink for AgentSink<'_> {
         None
     }
 
-    fn reply(&mut self) -> Option<Message> {
-        let msg = self.replies.try_recv().ok()?;
+    fn reply(&mut self, wait: Duration) -> Option<Message> {
+        let msg = self.replies.recv_timeout(wait).ok()?;
         self.finished = is_final(&msg, self.batch);
         Some(msg)
     }
