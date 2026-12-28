@@ -9,6 +9,9 @@ only when the owner asks for a build. See [release flow](docs/architecture/relea
 - The picture follows the speed of the connection: on a slow line the PC lowers the bitrate (and, if needed, the frame rate) instead of letting old frames pile up, and raises it again when the line opens. Keys, mouse and cursor no longer wait behind video. Both ends need this version.
 - A dropped session comes back by itself: quick retries first, then every 10 seconds for 10 minutes, long enough for the other PC to restart. The screen counts down to the next attempt and has "Retry now" and "Give up". It connects as soon as the PC is seen online again, keeps the control switch, and does not retry after a refusal, a removed pairing or a disconnect by the owner of the PC.
 
+**Fixed**
+- Libraries with published security advisories were updated, including the one behind the encrypted connection (`snow`).
+
 ## 0.1.2
 
 **New**
