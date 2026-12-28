@@ -263,7 +263,8 @@ impl Session {
         }
     }
 
-    fn handle(&mut self, msg: IpcMessage, shared: &Shared) -> bool {
+    /// Picture and input messages, the same for both helpers. `Some` = not one of them.
+    fn handle_media(&mut self, msg: IpcMessage) -> Option<IpcMessage> {
         match msg {
             IpcMessage::Wire(Message::ViewerJoin) => self.join(),
             IpcMessage::Wire(Message::ViewerLeave) => self.leave(),
@@ -274,6 +275,16 @@ impl Session {
                 hold,
             } => self.pipeline.set_rate(bitrate_bps, fps, hold),
             IpcMessage::Wire(Message::InputEvent(payload)) => self.input(payload),
+            other => return Some(other),
+        }
+        None
+    }
+
+    fn handle(&mut self, msg: IpcMessage, shared: &Shared) -> bool {
+        let Some(msg) = self.handle_media(msg) else {
+            return true;
+        };
+        match msg {
             IpcMessage::FileIncoming {
                 transfer_id,
                 peer_name,
@@ -408,14 +419,12 @@ fn serve_secure(conn: IpcConnection, cfg: &ServiceConfig, inbox_dir: &Path) -> b
             IDLE_POLL
         };
         match conn.recv_timeout(wait) {
-            Ok(Some(IpcMessage::Wire(Message::ViewerJoin))) => session.join(),
-            Ok(Some(IpcMessage::Wire(Message::ViewerLeave))) => session.leave(),
-            Ok(Some(IpcMessage::Wire(Message::RequestKeyframe))) => {
-                session.pipeline.request_keyframe();
-            }
-            Ok(Some(IpcMessage::Wire(Message::InputEvent(payload)))) => session.input(payload),
             Ok(Some(IpcMessage::Shutdown)) => break false,
-            Ok(Some(_)) | Ok(None) => {}
+            Ok(Some(msg)) => {
+                // Everything else (tray, files) belongs to the user helper.
+                let _ = session.handle_media(msg);
+            }
+            Ok(None) => {}
             Err(e) => {
                 tracing::warn!(error = %e, "service connection lost");
                 break true;

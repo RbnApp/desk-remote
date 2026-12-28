@@ -74,12 +74,31 @@ struct Viewer {
     link: Arc<Mutex<LinkEstimator>>,
 }
 
+/// One connected helper.
+struct HelperLink {
+    token: u64,
+    conn: IpcConnection,
+    /// Video rate this helper applies: the last one sent over this connection. A new
+    /// connection is a new helper process, which starts without a limit.
+    rate: Rate,
+}
+
+impl HelperLink {
+    fn new(token: u64, conn: IpcConnection) -> Self {
+        Self {
+            token,
+            conn,
+            rate: Rate::default(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     viewers: HashMap<ViewerId, Viewer>,
-    helper: Option<(u64, IpcConnection)>,
+    helper: Option<HelperLink>,
     /// SYSTEM helper that captures and drives the secure desktop (UAC prompt, lock screen).
-    secure: Option<(u64, IpcConnection)>,
+    secure: Option<HelperLink>,
     last_config: Option<Message>,
     /// Settings > Security: remote access ends while the screen is locked (nobody at the PC).
     deny_unattended: bool,
@@ -89,8 +108,6 @@ struct State {
     pending_request: Option<ConsentRequest>,
     active_session: Option<ActiveSessionInfo>,
     next_req_id: u64,
-    /// Video rate last told to the media helper.
-    sent_rate: Rate,
 }
 
 impl State {
@@ -116,13 +133,16 @@ impl State {
     }
 
     /// Link that carries picture and input right now.
-    fn media(&self) -> Option<IpcConnection> {
-        let link = if self.secure_active() {
-            &self.secure
+    fn media_link(&mut self) -> Option<&mut HelperLink> {
+        if self.secure_active() {
+            self.secure.as_mut()
         } else {
-            &self.helper
-        };
-        link.as_ref().map(|(_, c)| c.clone())
+            self.helper.as_mut()
+        }
+    }
+
+    fn media(&mut self) -> Option<IpcConnection> {
+        self.media_link().map(|l| l.conn.clone())
     }
 
     /// Every connected helper (viewer counts must stay right on both).
@@ -130,7 +150,7 @@ impl State {
         self.helper
             .iter()
             .chain(self.secure.iter())
-            .map(|(_, c)| c.clone())
+            .map(|l| l.conn.clone())
             .collect()
     }
 
@@ -181,6 +201,9 @@ fn refuse(tx: &SyncSender<Message>) {
 /// Shared service state: viewers, the helper link and pairing.
 pub struct Hub {
     state: Mutex<State>,
+    /// Held from choosing a video rate until it is written, so two threads cannot deliver
+    /// their rates in the wrong order. Taken before `state`, never while holding it.
+    rate_gate: Mutex<()>,
     pairing: Mutex<PairingManager>,
     identity: DeviceIdentity,
     control: Arc<Control>,
@@ -231,6 +254,7 @@ impl Hub {
     ) -> Self {
         Self {
             state: Mutex::new(State::default()),
+            rate_gate: Mutex::new(()),
             pairing: Mutex::new(pairing),
             identity,
             control: Arc::new(Control::default()),
@@ -526,10 +550,6 @@ impl Hub {
             }
             viewer.joined = true;
             lock(&viewer.link).restart();
-            st.sent_rate = Rate::default();
-            let Some(viewer) = st.viewers.get(&id) else {
-                return;
-            };
             if let Some(cfg) = config {
                 let _ = viewer.tx.try_send(cfg);
             }
@@ -551,6 +571,7 @@ impl Hub {
                     device_ids: list.clone(),
                 });
             }
+            self.update_rate();
             self.push_agent_info();
         }
     }
@@ -563,7 +584,6 @@ impl Hub {
                 Some(viewer) if viewer.joined => viewer.joined = false,
                 _ => return,
             }
-            st.sent_rate = Rate::default();
             (st.links(), st.joined_ids())
         };
         tracing::info!(viewer = id, "viewer left");
@@ -573,6 +593,7 @@ impl Hub {
                 device_ids: list.clone(),
             });
         }
+        self.update_rate();
         self.push_agent_info();
     }
 
@@ -755,7 +776,7 @@ impl Hub {
     /// has joined and consent allows input, so a merely paired panel or view-only viewer cannot drive the PC.
     pub fn forward_from_viewer(&self, id: ViewerId, msg: Message) {
         let (helper, allow_input) = {
-            let st = lock(&self.state);
+            let mut st = lock(&self.state);
             match st.viewers.get(&id) {
                 Some(v) if v.joined => {
                     let input_allowed = match v.consent {
@@ -885,7 +906,7 @@ impl Hub {
         let (helper, viewers, unavailable) = {
             let st = lock(&self.state);
             (
-                st.helper.as_ref().map(|(_, c)| c.clone()),
+                st.helper.as_ref().map(|l| l.conn.clone()),
                 st.joined_ids().len(),
                 !st.available(),
             )
@@ -935,6 +956,7 @@ impl Hub {
 
     /// Tells the media helper how fast to encode when the slowest watching link changed.
     pub(crate) fn update_rate(&self) {
+        let _gate = lock(&self.rate_gate);
         let now = std::time::Instant::now();
         let (rate, helper) = {
             let mut st = lock(&self.state);
@@ -945,23 +967,24 @@ impl Hub {
                 .fold(Rate::default(), |all, v| {
                     all.strictest(lock(&v.link).rate(now))
                 });
+            let Some(link) = st.media_link() else {
+                return;
+            };
             // A hold is repeated: the helper lets it expire on its own.
-            if rate == st.sent_rate && !rate.hold {
+            if rate == link.rate && !rate.hold {
                 return;
             }
-            if rate.bitrate_bps != st.sent_rate.bitrate_bps || rate.fps != st.sent_rate.fps {
+            if rate.bitrate_bps != link.rate.bitrate_bps || rate.fps != link.rate.fps {
                 tracing::debug!(bitrate_bps = rate.bitrate_bps, fps = rate.fps, "video rate");
             }
-            st.sent_rate = rate;
-            (rate, st.media())
+            link.rate = rate;
+            (rate, link.conn.clone())
         };
-        if let Some(conn) = helper {
-            let _ = conn.send(&IpcMessage::VideoRate {
-                bitrate_bps: rate.bitrate_bps,
-                fps: rate.fps,
-                hold: rate.hold,
-            });
-        }
+        let _ = helper.send(&IpcMessage::VideoRate {
+            bitrate_bps: rate.bitrate_bps,
+            fps: rate.fps,
+            hold: rate.hold,
+        });
     }
 
     // ---- helper link ----
@@ -972,7 +995,7 @@ impl Hub {
         let (joined, list, changed, status) = {
             let mut st = lock(&self.state);
             let before = st.available();
-            st.helper = Some((token, conn.clone()));
+            st.helper = Some(HelperLink::new(token, conn.clone()));
             st.helper_locked = false;
             st.no_display = false;
             let list = st.joined_ids();
@@ -991,6 +1014,7 @@ impl Hub {
             tracing::info!(available = true, "desktop availability changed");
             lock(&self.state).broadcast(&status);
         }
+        self.update_rate();
         self.push_agent_info();
         token
     }
@@ -998,7 +1022,7 @@ impl Hub {
     /// The helper connection ended.
     pub fn detach_helper(&self, token: u64) {
         let mut st = lock(&self.state);
-        if matches!(&st.helper, Some((t, _)) if *t == token) {
+        if matches!(&st.helper, Some(l) if l.token == token) {
             let before = st.available();
             st.helper = None;
             tracing::info!("session helper detached");
@@ -1019,7 +1043,7 @@ impl Hub {
 
     /// Sends `msg` to the helper; `false` when none is connected or the pipe is broken.
     pub(crate) fn send_to_helper(&self, msg: &IpcMessage) -> bool {
-        let helper = lock(&self.state).helper.as_ref().map(|(_, c)| c.clone());
+        let helper = lock(&self.state).helper.as_ref().map(|l| l.conn.clone());
         helper.is_some_and(|conn| conn.send(msg).is_ok())
     }
 
@@ -1104,7 +1128,7 @@ impl Hub {
             }
             IpcMessage::Wire(wire @ Message::VideoFrame { .. }) => {
                 let (dropped, helper) = {
-                    let st = lock(&self.state);
+                    let mut st = lock(&self.state);
                     (st.broadcast(&wire), st.media())
                 };
                 if dropped {
@@ -1155,7 +1179,7 @@ impl Hub {
         let token = self.next_id.fetch_add(1, Ordering::SeqCst);
         let active = {
             let mut st = lock(&self.state);
-            st.secure = Some((token, conn));
+            st.secure = Some(HelperLink::new(token, conn));
             st.secure_active()
         };
         tracing::info!(active, "secure-desktop helper attached");
@@ -1169,7 +1193,7 @@ impl Hub {
     pub fn detach_secure(&self, token: u64) {
         let was_active = {
             let mut st = lock(&self.state);
-            if !matches!(&st.secure, Some((t, _)) if *t == token) {
+            if !matches!(&st.secure, Some(l) if l.token == token) {
                 return;
             }
             let was = st.secure_active();
@@ -1196,8 +1220,8 @@ impl Hub {
         let (helper, secure, list) = {
             let st = lock(&self.state);
             (
-                st.helper.as_ref().map(|(_, c)| c.clone()),
-                st.secure.as_ref().map(|(_, c)| c.clone()),
+                st.helper.as_ref().map(|l| l.conn.clone()),
+                st.secure.as_ref().map(|l| l.conn.clone()),
                 st.joined_ids(),
             )
         };
@@ -1224,6 +1248,8 @@ impl Hub {
                 cycle(conn, false);
             }
         }
+        // The helper that takes over may apply another limit than the current one.
+        self.update_rate();
     }
 
     /// Lock state reported by the OS session notifications (`WTS_SESSION_LOCK`/`UNLOCK`).
@@ -1265,7 +1291,7 @@ impl Hub {
                 }
             }
         };
-        let helper = lock(&self.state).helper.as_ref().map(|(_, c)| c.clone());
+        let helper = lock(&self.state).helper.as_ref().map(|l| l.conn.clone());
         if let Some(conn) = helper {
             let _ = conn.send(&reply);
         }
@@ -2036,6 +2062,97 @@ mod tests {
             !lock(&h.state).unattended_denied(),
             "an unlocked screen is always reachable"
         );
+        Ok(())
+    }
+
+    /// Makes viewer `id` look slow: one probe stalls long enough to cap the bit rate, then
+    /// arrives, so the cap stays without a hold.
+    fn slow_down(hub: &Hub, id: ViewerId) {
+        let link = hub.viewer_link(id).unwrap();
+        let mut link = lock(&link);
+        let now = std::time::Instant::now();
+        let sent = now - Duration::from_secs(2);
+        let first = link.on_sent(sent, 1_000);
+        link.on_echo(sent + Duration::from_millis(10), first);
+        let second = link.on_sent(sent, 1_000);
+        assert!(link.rate(now).bitrate_bps > 0, "precondition: capped");
+        link.on_echo(now, second);
+    }
+
+    /// The `VideoRate` messages waiting on the helper end, as `(bit rate, frame rate)`.
+    fn rates(conn: &IpcConnection) -> Vec<(u32, u32)> {
+        drain(conn)
+            .into_iter()
+            .filter_map(|m| match m {
+                IpcMessage::VideoRate {
+                    bitrate_bps, fps, ..
+                } => Some((bitrate_bps, fps)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_limit_goes_away_with_the_slow_viewer() -> DeskResult<()> {
+        let (hub, slow, _rx, helper) = hub_with_helper()?;
+        let (fast, _rx_fast) = hub.register_viewer("B");
+        hub.viewer_join(fast);
+        slow_down(&hub, slow);
+        hub.update_rate();
+        assert!(matches!(rates(&helper)[..], [(bps, _)] if bps > 0));
+
+        hub.viewer_leave(slow);
+        assert_eq!(rates(&helper), [(0, 0)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_viewer_joining_or_leaving_next_to_the_slow_one_keeps_the_limit() -> DeskResult<()> {
+        let (hub, slow, _rx, helper) = hub_with_helper()?;
+        slow_down(&hub, slow);
+        hub.update_rate();
+        assert!(matches!(rates(&helper)[..], [(bps, _)] if bps > 0));
+
+        let (fast, _rx_fast) = hub.register_viewer("B");
+        hub.viewer_join(fast);
+        hub.viewer_leave(fast);
+        hub.update_rate();
+        assert!(rates(&helper).is_empty(), "the helper still applies it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_reconnected_helper_is_told_the_limit_again() -> DeskResult<()> {
+        let (hub, slow, _rx, helper) = hub_with_helper()?;
+        slow_down(&hub, slow);
+        hub.update_rate();
+        let limit = rates(&helper);
+
+        let (service_end, restarted) = pipe_pair()?;
+        hub.attach_helper(service_end);
+        assert_eq!(rates(&restarted), limit);
+        Ok(())
+    }
+
+    #[test]
+    fn the_limit_follows_the_picture_to_the_secure_helper_and_back() -> DeskResult<()> {
+        let (hub, slow, _rx, user_helper) = hub_with_helper()?;
+        let (secure_service_end, secure_helper) = pipe_pair()?;
+        hub.attach_secure(secure_service_end);
+        slow_down(&hub, slow);
+        hub.update_rate();
+        let limit = rates(&user_helper);
+
+        hub.set_session_locked(true);
+        assert_eq!(rates(&secure_helper), limit);
+
+        // The slow viewer leaves and comes back on a fast link while the screen is locked.
+        hub.remove_viewer(slow);
+        let (fast, _rx_fast) = hub.register_viewer("B");
+        hub.viewer_join(fast);
+        let _ = drain(&secure_helper);
+        hub.set_session_locked(false);
+        assert_eq!(rates(&user_helper), [(0, 0)]);
         Ok(())
     }
 }

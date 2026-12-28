@@ -185,7 +185,6 @@ impl MediaPipeline {
         control.viewers += 1;
         self.shared.want_keyframe.store(true, Ordering::SeqCst);
         if control.worker.is_none() {
-            self.shared.set_rate(0, 0, false);
             self.shared.stop.store(false, Ordering::SeqCst);
             let shared = Arc::clone(&self.shared);
             let handle = std::thread::Builder::new()
@@ -223,8 +222,9 @@ impl MediaPipeline {
         self.shared.want_keyframe.store(true, Ordering::SeqCst);
     }
 
-    /// Caps bitrate and frame rate while the picture runs (`0` = the configured value) and
-    /// pauses new frames while `hold` is set.
+    /// Caps bitrate and frame rate (`0` = the configured value) and pauses new frames while
+    /// `hold` is set. The caps stay until the next call, also across a restart of the picture:
+    /// the caller tracks what is applied here.
     pub fn set_rate(&self, bitrate_bps: u32, fps: u32, hold: bool) {
         self.shared.set_rate(bitrate_bps, fps, hold);
     }
@@ -411,7 +411,25 @@ fn trim_working_set() {
 
 #[cfg(test)]
 mod tests {
-    use super::limited;
+    use super::*;
+
+    struct NoSink;
+
+    impl EncodedSink for NoSink {
+        fn on_config(&self, _: u32, _: u32, _: u32) {}
+        fn on_frame(&self, _: u64, _: bool, _: &[u8]) {}
+    }
+
+    #[test]
+    fn a_restarted_picture_keeps_the_link_caps() -> DeskResult<()> {
+        let pipeline = MediaPipeline::new(PipelineConfig::default(), Arc::new(NoSink));
+        pipeline.set_rate(800_000, 15, false);
+        pipeline.viewer_join()?;
+        pipeline.viewer_leave();
+        assert_eq!(pipeline.shared.rate_bps.load(Ordering::Relaxed), 800_000);
+        assert_eq!(pipeline.shared.rate_fps.load(Ordering::Relaxed), 15);
+        Ok(())
+    }
 
     #[test]
     fn link_caps_scale_the_encoder_bitrate_to_the_frame_rate() {
