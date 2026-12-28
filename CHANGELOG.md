@@ -3,7 +3,7 @@
 The section that matches `VERSION` becomes the GitHub Release notes (`## X.Y.Z`). Versions are bumped
 only when the owner asks for a build. See [release flow](docs/architecture/release.md).
 
-## Unreleased
+## 0.1.3
 
 **New**
 - A PC with more than one screen: pick the screen in the viewer's toolbar. The connection stays up, the choice is remembered for that PC, and an unplugged screen falls back to the main one. Everyone watching the same PC sees the same screen. Both ends need this version.
