@@ -14,7 +14,7 @@
 use desk_crypto::{DeviceIdentity, PairingManager, TrustStore};
 use desk_ipc::{pipe_access_sddl, IpcClient, IpcConnection, IpcMessage, IpcServer};
 use desk_paths::DeskPaths;
-use desk_protocol::Message;
+use desk_protocol::{ClipboardMessage, InputPayload, Message};
 use desk_service_core::{HostOptions, Hub, ServiceHost};
 use desk_transport::{connect, PeerTarget, SlowLink};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -27,10 +27,17 @@ const SOURCE_BPS: u32 = 9_000_000;
 const KEY_EVERY: u32 = 900;
 
 /// The fake capture pipeline: obeys `VideoRate` the way `MediaPipeline` does.
-fn helper(hub: &Hub, conn: &IpcConnection, clock: Instant, done: &AtomicBool) {
+fn helper(
+    hub: &Hub,
+    conn: &IpcConnection,
+    clock: Instant,
+    done: &AtomicBool,
+    got: &Mutex<Received>,
+) {
     let (mut watching, mut key, mut since_key) = (false, false, 0u32);
     let (mut bps, mut fps, mut held) = (SOURCE_BPS, FPS, None::<Instant>);
     let mut next = Instant::now();
+    let mut copied = Instant::now();
     while !done.load(Ordering::SeqCst) {
         match conn.recv_timeout(Duration::from_millis(3)) {
             Ok(Some(IpcMessage::Wire(Message::ViewerJoin))) => {
@@ -56,7 +63,33 @@ fn helper(hub: &Hub, conn: &IpcConnection, clock: Instant, done: &AtomicBool) {
                 fps = if cap == 0 { FPS } else { cap };
                 held = hold.then(|| Instant::now() + Duration::from_secs(1));
             }
+            // The viewer stamps both with its send time, so the delay is read here.
+            Ok(Some(IpcMessage::Wire(Message::InputEvent(InputPayload::Mouse { x, .. })))) => {
+                let delay_ms = f64::from(
+                    (clock.elapsed().as_millis() % 60_000) as u32 + 60_000 - u32::from(x),
+                ) % 60_000.0;
+                got.lock().unwrap().mouse.push(Sample {
+                    at: clock.elapsed(),
+                    delay_ms,
+                    bytes: 0,
+                });
+            }
+            Ok(Some(IpcMessage::Wire(Message::Clipboard(ClipboardMessage::Text(text))))) => {
+                let sent: f64 = text.parse().unwrap();
+                got.lock().unwrap().clipboard_in.push(Sample {
+                    at: clock.elapsed(),
+                    delay_ms: clock.elapsed().as_secs_f64() * 1000.0 - sent,
+                    bytes: 0,
+                });
+            }
             _ => {}
+        }
+        if copied.elapsed() >= Duration::from_secs(1) {
+            copied = Instant::now();
+            let text = (clock.elapsed().as_secs_f64() * 1000.0).to_string();
+            hub.on_user_helper_message(IpcMessage::Wire(Message::Clipboard(
+                ClipboardMessage::Text(text),
+            )));
         }
         if !watching || Instant::now() < next {
             continue;
@@ -91,6 +124,9 @@ struct Sample {
 struct Received {
     frames: Vec<Sample>,
     echoes: Vec<Sample>,
+    mouse: Vec<Sample>,
+    clipboard_in: Vec<Sample>,
+    clipboard_out: Vec<Sample>,
 }
 
 struct Rig {
@@ -128,9 +164,11 @@ impl Rig {
         hub.attach_helper(service_end);
 
         let clock = Instant::now();
+        let got: Arc<Mutex<Received>> = Arc::default();
+        let seen = Arc::clone(&got);
         let done = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&done);
-        std::thread::spawn(move || helper(&hub, &helper_end, clock, &stop));
+        std::thread::spawn(move || helper(&hub, &helper_end, clock, &stop, &seen));
 
         let link = SlowLink::start(host.port().unwrap(), bits_per_sec).unwrap();
         let code = host
@@ -148,11 +186,13 @@ impl Rig {
             .unwrap();
         session.send(&Message::ViewerJoin).unwrap();
         session.send(&Message::RequestKeyframe).unwrap();
+        session
+            .send(&Message::Clipboard(ClipboardMessage::Share(true)))
+            .unwrap();
         let (mut reader, writer) = session.split().unwrap();
         let writer = Arc::new(Mutex::new(writer));
 
         // The panel: echoes probes and pings once a second.
-        let got: Arc<Mutex<Received>> = Arc::default();
         let (sink, echo, stop) = (Arc::clone(&got), Arc::clone(&writer), Arc::clone(&done));
         std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
@@ -177,8 +217,40 @@ impl Rig {
                         delay_ms: since(ts),
                         bytes: 0,
                     }),
+                    Message::Clipboard(ClipboardMessage::Text(text)) => {
+                        let sent: f64 = text.parse().unwrap();
+                        sink.lock().unwrap().clipboard_out.push(Sample {
+                            at,
+                            delay_ms: at.as_secs_f64() * 1000.0 - sent,
+                            bytes: 0,
+                        });
+                    }
                     _ => {}
                 }
+            }
+        });
+        let (input, stop) = (Arc::clone(&writer), Arc::clone(&done));
+        std::thread::spawn(move || {
+            for n in 0u32.. {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let ms = clock.elapsed().as_millis() as u32;
+                let mouse = Message::InputEvent(InputPayload::Mouse {
+                    x: u16::try_from(ms % 60_000).unwrap(),
+                    y: 0,
+                    buttons: 0,
+                    wheel: 0,
+                });
+                if input.lock().unwrap().send(&mouse).is_err() {
+                    break;
+                }
+                if n % 20 == 0 {
+                    let text = (clock.elapsed().as_secs_f64() * 1000.0).to_string();
+                    let msg = Message::Clipboard(ClipboardMessage::Text(text));
+                    let _ = input.lock().unwrap().send(&msg);
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
         });
         let stop = Arc::clone(&done);
@@ -217,6 +289,18 @@ impl Rig {
             frames.len() as f64 / secs,
             bytes as f64 * 8.0 / secs / 1e6
         );
+        for (name, all) in [
+            ("mouse panel->PC", &got.mouse),
+            ("clipboard panel->PC", &got.clipboard_in),
+            ("clipboard PC->panel", &got.clipboard_out),
+        ] {
+            let samples = window(all);
+            let (median, p95) = percentiles(&samples);
+            println!(
+                "  {label}: {name} median {median:.0} ms, p95 {p95:.0} ms, {} arrived",
+                samples.len()
+            );
+        }
     }
 
     /// Seconds until a full second delivers at least `bits` after `from`.
