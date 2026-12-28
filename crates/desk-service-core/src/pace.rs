@@ -2,8 +2,9 @@
 //!
 //! ## Responsibility
 //! Keeps a file transfer behind picture and input: it goes as fast as it can while the data
-//! queued on the way to a watching panel stays short, and backs off as soon as it grows. A
-//! busy picture still leaves it a small share, so it does not crawl.
+//! queued on the way to a watching panel stays short, and backs off when it stays long. A
+//! single late reading is ordinary jitter and only holds the rate. A busy picture still leaves
+//! the transfer a small share, so it does not crawl.
 //!
 //! ## Scope Boundaries
 //! - Pure arithmetic over injected instants and link readings; the callers sleep.
@@ -41,6 +42,8 @@ pub(crate) struct Pacer {
     free_at: Option<Instant>,
     adjusted: Option<Instant>,
     cut: Option<Instant>,
+    /// Since when every reading has been above [`HIGH_QUEUE`].
+    high_since: Option<Instant>,
     sent: VecDeque<(Instant, usize)>,
 }
 
@@ -52,6 +55,7 @@ impl Default for Pacer {
             free_at: None,
             adjusted: None,
             cut: None,
+            high_since: None,
             sent: VecDeque::new(),
         }
     }
@@ -92,12 +96,17 @@ impl Pacer {
         }
         self.adjusted = Some(now);
         if queue > HIGH_QUEUE {
-            if !recent(self.cut, CUT_SPACING) {
+            let since = *self.high_since.get_or_insert(now);
+            let standing = now.saturating_duration_since(since) >= ADJUST_EVERY;
+            if standing && !recent(self.cut, CUT_SPACING) {
                 self.cut = Some(now);
                 self.slow_start = false;
                 self.rate = (self.measured().min(self.rate) * 0.7).max(floor);
             }
-        } else if queue < LOW_QUEUE && !recent(self.cut, CUT_SPACING) {
+            return;
+        }
+        self.high_since = None;
+        if queue < LOW_QUEUE && !recent(self.cut, CUT_SPACING) {
             let step = if self.slow_start { 1.4 } else { 1.08 };
             // Only a rate that is being used proves there is room for more.
             if self.measured() > self.rate * 0.5 {
@@ -154,6 +163,23 @@ mod tests {
         assert!(beside > 200_000.0 && beside < 300_000.0, "{beside}");
         let again = run(&mut pacer, &mut now, 0, 0.0, 30);
         assert!(again > queued * 10.0, "{again}");
+    }
+
+    #[test]
+    fn a_lone_late_reading_does_not_slow_it() {
+        let (mut pacer, mut now) = (Pacer::default(), Instant::now());
+        run(&mut pacer, &mut now, 0, 0.0, 5);
+        let mut last = 0.0;
+        for _ in 0..10 {
+            last = run(&mut pacer, &mut now, 0, 0.0, 1);
+            now += ADJUST_EVERY;
+            let spike = Some(Load {
+                queue: Duration::from_millis(120),
+                video_bytes_per_sec: 0.0,
+            });
+            now += pacer.delay(now, spike, 32 * 1024).max(ADJUST_EVERY);
+        }
+        assert!(last > 10_000_000.0, "{last}");
     }
 
     #[test]
