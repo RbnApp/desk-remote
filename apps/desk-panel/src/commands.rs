@@ -282,6 +282,7 @@ pub async fn pc_unpair(state: State<'_, AppState>, pc_id: String) -> Result<(), 
 pub async fn viewer_connect(
     state: State<'_, AppState>,
     pc_id: String,
+    resume: bool,
     events: Channel<InvokeResponseBody>,
 ) -> Result<(), String> {
     // Only this PC's old session is replaced; the other open PCs keep streaming.
@@ -353,7 +354,7 @@ pub async fn viewer_connect(
         }
     });
     let backend = Arc::clone(&state.backend);
-    let session = tauri::async_runtime::spawn_blocking(move || backend.connect(&pc, sink))
+    let session = tauri::async_runtime::spawn_blocking(move || backend.connect(&pc, resume, sink))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.code().to_string())?;

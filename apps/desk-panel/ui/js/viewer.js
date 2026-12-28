@@ -360,7 +360,7 @@ class Viewer {
     this.clipboardOn = false; // a new link starts without sharing
     if (!this.outage) this.phase = "connecting";
     this.paint();
-    await invoke("viewer_connect", { pcId: this.pc.id, events: channel });
+    await invoke("viewer_connect", { pcId: this.pc.id, resume: !!this.outage, events: channel });
     if (token !== this.token) return;
     this.phase = this.phase === "lost" ? "connecting" : this.phase;
     // The backend only knows the session from here on; tell it again whether to share.

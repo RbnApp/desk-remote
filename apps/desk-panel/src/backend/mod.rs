@@ -187,8 +187,14 @@ pub trait Backend: Send + Sync {
     fn discover(&self, paired: &[PairedPc]) -> Vec<Candidate>;
     /// Pairs with the PC at `target` (`ip[:port]` or a name) using its one-time code.
     fn pair(&self, target: &str, code: &str, name: Option<&str>) -> Result<PairedPc, PairError>;
-    /// Joins a paired PC as viewer (`ViewerJoin`) and starts streaming into `sink`.
-    fn connect(&self, pc: &PairedPc, sink: EventSink) -> Result<Box<dyn ViewerSession>, PairError>;
+    /// Joins a paired PC as viewer (`ViewerJoin`) and starts streaming into `sink`. `resume`
+    /// marks an automatic reconnect: the clipboard is not offered again unless it changed.
+    fn connect(
+        &self,
+        pc: &PairedPc,
+        resume: bool,
+        sink: EventSink,
+    ) -> Result<Box<dyn ViewerSession>, PairError>;
     #[cfg_attr(feature = "demo", allow(dead_code))]
     /// Opens an authenticated session to a paired PC for file transfer (no viewer join).
     fn open_session(&self, _pc: &PairedPc) -> Result<desk_transport::Session, PairError> {

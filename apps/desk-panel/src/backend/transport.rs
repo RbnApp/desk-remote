@@ -6,7 +6,7 @@ use super::{
     Backend, Candidate, EventSink, InputEvent, PairError, PcInfo, PcStatus, SessionEvent,
     ViewerSession,
 };
-use desk_clipboard::{SystemClipboard, Watcher};
+use desk_clipboard::{ClipboardPort, SystemClipboard, Watcher};
 use desk_config::PairedPc;
 use desk_crypto::{DeviceIdentity, TrustStore};
 use desk_error::{DeskError, DeskResult};
@@ -18,7 +18,7 @@ use desk_transport::{
 };
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -73,6 +73,9 @@ struct State {
     /// Device -> token of every PC being watched; those are not probed meanwhile.
     watching: HashMap<String, u64>,
     next_token: u64,
+    /// Device -> clipboard sequence when its last link was still known to be alive; a
+    /// reconnect offers only what was copied after that.
+    clipboard_marks: HashMap<String, Arc<AtomicU32>>,
 }
 
 struct Inner {
@@ -447,7 +450,12 @@ impl Backend for TransportBackend {
         self.inner.open(pc, SESSION_CONNECT)
     }
 
-    fn connect(&self, pc: &PairedPc, sink: EventSink) -> Result<Box<dyn ViewerSession>, PairError> {
+    fn connect(
+        &self,
+        pc: &PairedPc,
+        resume: bool,
+        sink: EventSink,
+    ) -> Result<Box<dyn ViewerSession>, PairError> {
         let mut session = self.inner.open(pc, SESSION_CONNECT)?;
         session
             .set_timeout(Some(SESSION_IDLE))
@@ -459,26 +467,31 @@ impl Backend for TransportBackend {
             .and_then(|()| writer.send(&Message::RequestKeyframe))
             .map_err(|_| PairError::Network)?;
 
-        let token = {
+        let mark = Arc::new(AtomicU32::new(0));
+        let (token, resume_from) = {
             let mut st = lock(&self.inner.state);
+            let resume_from = st
+                .clipboard_marks
+                .insert(pc.id.clone(), Arc::clone(&mark))
+                .filter(|_| resume)
+                .map(|old| old.load(Ordering::Relaxed));
             st.next_token += 1;
             let token = st.next_token;
             st.watching.insert(pc.id.clone(), token);
-            token
+            (token, resume_from)
         };
         let live = Arc::new(Live {
             writer: Mutex::new(writer),
             stop: AtomicBool::new(false),
             active: AtomicBool::new(true),
             keys: Mutex::new(InputTranslator::default()),
-            clipboard: Mutex::new(Clip {
-                watcher: Watcher::new(SystemClipboard),
-                supported: clipboard_supported,
-                wanted: false,
-                announced: false,
-                host_view_only: false,
-                sink: Arc::clone(&sink),
-            }),
+            clipboard: Mutex::new(Clip::new(
+                Watcher::new(SystemClipboard),
+                clipboard_supported,
+                Arc::clone(&sink),
+                resume_from,
+                mark,
+            )),
         });
         let spawned = spawn_reader(
             reader,
@@ -509,8 +522,8 @@ struct Live {
 }
 
 /// Clipboard sharing state of one session.
-struct Clip {
-    watcher: Watcher<SystemClipboard>,
+struct Clip<P = SystemClipboard> {
+    watcher: Watcher<P>,
     /// The host understands clipboard messages (older agents do not).
     supported: bool,
     /// The UI asks for sharing: setting on, control on, this tab in focus.
@@ -519,9 +532,43 @@ struct Clip {
     announced: bool,
     host_view_only: bool,
     sink: EventSink,
+    /// See [`State::clipboard_marks`].
+    mark: Arc<AtomicU32>,
 }
 
-impl Clip {
+impl<P: ClipboardPort> Clip<P> {
+    /// `resume_from` is the mark of the dropped link this one replaces; `None` for a session
+    /// the user opened, whose first share offers what is on the clipboard.
+    fn new(
+        mut watcher: Watcher<P>,
+        supported: bool,
+        sink: EventSink,
+        resume_from: Option<u32>,
+        mark: Arc<AtomicU32>,
+    ) -> Self {
+        if let Some(sequence) = resume_from {
+            watcher.resume_from(sequence);
+        }
+        mark.store(
+            resume_from.unwrap_or_else(|| watcher.sequence()),
+            Ordering::Relaxed,
+        );
+        Self {
+            watcher,
+            supported,
+            wanted: false,
+            announced: false,
+            host_view_only: false,
+            sink,
+            mark,
+        }
+    }
+
+    /// The host just answered: what is on the clipboard now was not copied during an outage.
+    fn mark_alive(&mut self) {
+        self.mark.store(self.watcher.sequence(), Ordering::Relaxed);
+    }
+
     fn open(&self, active: bool) -> bool {
         self.supported && self.wanted && active && !self.host_view_only
     }
@@ -566,7 +613,9 @@ impl Live {
         }
         match message {
             ClipboardMessage::Text(text) => {
-                clip.watcher.apply(&text);
+                if clip.watcher.apply(&text) {
+                    clip.mark_alive();
+                }
             }
             ClipboardMessage::TooLarge => (clip.sink)(SessionEvent::Notice {
                 kind: "clipboard_too_large_remote",
@@ -679,6 +728,7 @@ fn spawn_reader(
                         let ms =
                             u32::try_from(now_us().saturating_sub(ts) / 1000).unwrap_or(u32::MAX);
                         inner.record(&device_id, Ok(ms));
+                        lock(&live.clipboard).mark_alive();
                         sink(SessionEvent::Rtt { ms });
                     }
                     // The PC probes the link behind its video frames; echoing lets it
@@ -827,6 +877,70 @@ impl StreamState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An in-memory clipboard shared by the links of one test.
+    #[derive(Clone, Default)]
+    struct Board(Arc<Mutex<(u32, String)>>);
+
+    impl Board {
+        fn copy(&self, text: &str) {
+            let mut b = lock(&self.0);
+            *b = (b.0 + 1, text.to_string());
+        }
+    }
+
+    impl ClipboardPort for Board {
+        fn sequence(&mut self) -> u32 {
+            lock(&self.0).0
+        }
+        fn read(&mut self) -> Option<desk_clipboard::Content> {
+            Some(desk_clipboard::Content::Text(lock(&self.0).1.clone()))
+        }
+        fn write(&mut self, text: &str) -> bool {
+            self.copy(text);
+            true
+        }
+    }
+
+    fn link(board: &Board, resume: Option<u32>, mark: &Arc<AtomicU32>) -> Clip<Board> {
+        Clip::new(
+            Watcher::new(board.clone()),
+            true,
+            Arc::new(|_| {}),
+            resume,
+            Arc::clone(mark),
+        )
+    }
+
+    /// Text copied on the remote PC during an outage must not be overwritten by the old
+    /// panel clipboard when the panel reconnects by itself.
+    #[test]
+    fn a_reconnect_offers_only_what_was_copied_during_the_outage() {
+        let board = Board::default();
+        board.copy("before");
+        let first = Arc::new(AtomicU32::new(0));
+        let text = |t: &str| Some(ClipboardMessage::Text(t.to_string()));
+        // A session the user opened offers the current clipboard, as before.
+        let mut clip = link(&board, None, &first);
+        assert_eq!(clip.watcher.poll(), text("before"));
+        clip.mark_alive();
+
+        let quiet = link(&board, Some(first.load(Ordering::Relaxed)), &first)
+            .watcher
+            .poll();
+        assert_eq!(quiet, None, "nothing new on the panel");
+
+        // Copied while the link was dead: sent after the reconnect.
+        board.copy("during the outage");
+        let mut again = link(&board, Some(first.load(Ordering::Relaxed)), &first);
+        assert_eq!(again.watcher.poll(), text("during the outage"));
+
+        // Opened again by the user: the current clipboard is offered.
+        assert_eq!(
+            link(&board, None, &first).watcher.poll(),
+            text("during the outage")
+        );
+    }
 
     #[test]
     fn host_names_lose_the_mdns_suffix() {

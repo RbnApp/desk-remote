@@ -149,7 +149,12 @@ impl Backend for DemoBackend {
         }
     }
 
-    fn connect(&self, pc: &PairedPc, sink: EventSink) -> Result<Box<dyn ViewerSession>, PairError> {
+    fn connect(
+        &self,
+        pc: &PairedPc,
+        _resume: bool,
+        sink: EventSink,
+    ) -> Result<Box<dyn ViewerSession>, PairError> {
         let pc_id = pc.id.as_str();
         if let Some(error) = self.fail_with.lock().ok().and_then(|mut slot| slot.take()) {
             return Err(error);
@@ -402,8 +407,8 @@ mod tests {
         };
         let (sink_a, frames_a, _) = counting_sink();
         let (sink_b, frames_b, _) = counting_sink();
-        let a = backend.connect(&pc("demo-1"), sink_a).unwrap();
-        let b = backend.connect(&pc("demo-5"), sink_b).unwrap();
+        let a = backend.connect(&pc("demo-1"), false, sink_a).unwrap();
+        let b = backend.connect(&pc("demo-5"), false, sink_b).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert!(frames_a.load(Ordering::Relaxed) > 0 && frames_b.load(Ordering::Relaxed) > 0);
         assert!(a.is_open() && b.is_open(), "b must not close a");
@@ -419,7 +424,7 @@ mod tests {
         assert!(frames_b.load(Ordering::Relaxed) > b_at, "b keeps streaming");
 
         let (sink_c, frames_c, first_is_key) = counting_sink();
-        let c = backend.connect(&pc("demo-1"), sink_c).unwrap();
+        let c = backend.connect(&pc("demo-1"), false, sink_c).unwrap();
         assert!(!a.is_open(), "reconnecting demo-1 replaces only demo-1");
         assert!(b.is_open());
         std::thread::sleep(Duration::from_millis(200));
