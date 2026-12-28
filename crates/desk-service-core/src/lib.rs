@@ -22,6 +22,8 @@ mod hub;
 mod launch;
 mod link_rate;
 mod outbox;
+mod remote;
+mod share;
 pub mod role;
 mod scm;
 mod self_update;
@@ -33,6 +35,7 @@ pub mod takeover;
 mod tracker;
 mod transfer;
 
+pub use share::FileShare;
 pub use control::Control;
 pub use elevate::{
     is_elevated, quit_agent, relaunch_elevated, runas, stop_agent_with, Runas, RunasRequest,

@@ -69,6 +69,32 @@ pub fn claim_unique_path(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     ))
 }
 
+/// A `/`-separated path below a received folder: every component is a safe file name.
+#[must_use]
+pub fn is_safe_relative_path(path: &str) -> bool {
+    path.split('/').count() <= crate::MAX_TREE_DEPTH && path.split('/').all(is_safe_file_name)
+}
+
+/// Renames the directory `from` to `name` inside `dir`, or to `name (2)`, ... . A rename onto
+/// an existing directory fails on Windows, so two transfers cannot take the same name.
+pub fn move_to_unique_dir(from: &Path, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let mut last = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+    for n in 1..1000u32 {
+        let target = match n {
+            1 => dir.join(name),
+            _ => dir.join(format!("{name} ({n})")),
+        };
+        if target.symlink_metadata().is_ok() {
+            continue;
+        }
+        match std::fs::rename(from, &target) {
+            Ok(()) => return Ok(target),
+            Err(err) => last = err,
+        }
+    }
+    Err(last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

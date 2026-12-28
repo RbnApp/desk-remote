@@ -39,6 +39,7 @@ const UNATTENDED: u32 = 8;
 const VIEW_ONLY: u32 = 9;
 const UPLOAD: u32 = 10;
 const CLIPBOARD: u32 = 11;
+const REMOTE_FILES: u32 = 12;
 /// Remove buttons of the paired list are `PAIRED_BASE + index`.
 const PAIRED_BASE: u32 = 1000;
 
@@ -270,6 +271,13 @@ fn security(ui: &UiState, s: &AgentSettings, local: &Local) -> Vec<Item> {
             on: s.shared_clipboard,
             enabled: true,
         },
+        Item::Toggle {
+            id: REMOTE_FILES,
+            label: t("settings.remote_files"),
+            hint: Some(t("settings.remote_files_hint")),
+            on: s.remote_files,
+            enabled: true,
+        },
         Item::Edit {
             id: UPLOAD,
             label: t("settings.upload_limit"),
@@ -394,6 +402,11 @@ fn on_button(id: u32) {
             let on = !settings.shared_clipboard;
             edit_info(|i| i.settings.shared_clipboard = on);
             change(SettingChange::SharedClipboard(on));
+        }
+        REMOTE_FILES => {
+            let on = !settings.remote_files;
+            edit_info(|i| i.settings.remote_files = on);
+            change(SettingChange::RemoteFiles(on));
         }
         CHECK_NOW => {
             local().checking = true;

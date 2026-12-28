@@ -58,6 +58,8 @@ pub struct AgentSettings {
     pub last_update_check: u64,
     /// Panels may exchange copied text with this PC.
     pub shared_clipboard: bool,
+    /// A paired panel with control may browse and fetch this PC's files.
+    pub remote_files: bool,
 }
 
 impl Default for AgentSettings {
@@ -72,6 +74,7 @@ impl Default for AgentSettings {
             latest_version: String::new(),
             last_update_check: 0,
             shared_clipboard: true,
+            remote_files: true,
         }
     }
 }

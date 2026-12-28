@@ -143,6 +143,41 @@ pub enum Message {
     Unpair,
     /// Shared text clipboard. Only for peers with [`Capability::Clipboard`].
     Clipboard(ClipboardMessage),
+    /// Sender -> receiver: opens a resumable transfer of one file or one folder (`folder`),
+    /// called `name`. `bytes` is the total size and `dirs` the folder's
+    /// sub-directories as `/`-separated relative paths. Answered with `FileAccept` or
+    /// `FileReject`; then one `FileOffer` per file (its `name` is the relative path) and a final
+    /// `FileDone`. Only for peers with [`Capability::Files`], like every variant below.
+    FileBatch {
+        transfer_id: String,
+        name: String,
+        folder: bool,
+        bytes: u64,
+        dirs: Vec<String>,
+    },
+    /// Receiver -> sender: answers a `FileOffer` inside a batch; send from `offset` on.
+    FileResume { transfer_id: String, offset: u64 },
+    /// Panel -> agent: list the folder `path` (empty: the starting places).
+    FileList { transfer_id: String, path: String },
+    /// Agent -> panel: the answer to `FileList`. `error` is a stable code.
+    FileListing {
+        transfer_id: String,
+        path: String,
+        entries: Vec<FileEntry>,
+        truncated: bool,
+        error: Option<String>,
+    },
+    /// Panel -> agent: send me the file or folder at `path`.
+    FileFetch { transfer_id: String, path: String },
+}
+
+/// One row of a [`Message::FileListing`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileEntry {
+    /// File name; in the starting places the full path to open.
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
 }
 
 /// Largest payload of one [`Message::FileChunk`] (256 KiB).
@@ -183,6 +218,11 @@ impl Message {
     pub fn required_capability(&self) -> Option<Capability> {
         match self {
             Self::Clipboard(_) => Some(Capability::Clipboard),
+            Self::FileBatch { .. }
+            | Self::FileResume { .. }
+            | Self::FileList { .. }
+            | Self::FileListing { .. }
+            | Self::FileFetch { .. } => Some(Capability::Files),
             _ => None,
         }
     }
@@ -197,7 +237,12 @@ impl Message {
             | Self::FileChunk { transfer_id, .. }
             | Self::FileDone { transfer_id }
             | Self::FileResult { transfer_id, .. }
-            | Self::FileCancel { transfer_id } => Some(transfer_id),
+            | Self::FileCancel { transfer_id }
+            | Self::FileBatch { transfer_id, .. }
+            | Self::FileResume { transfer_id, .. }
+            | Self::FileList { transfer_id, .. }
+            | Self::FileListing { transfer_id, .. }
+            | Self::FileFetch { transfer_id, .. } => Some(transfer_id),
             _ => None,
         }
     }
@@ -288,6 +333,8 @@ impl std::fmt::Debug for ClipboardMessage {
 #[repr(u32)]
 pub enum Capability {
     Clipboard = 1,
+    /// Folders, resume, and fetching files from the agent.
+    Files = 2,
 }
 
 /// A set of [`Capability`] bits. The default (empty) is what an older peer has.
@@ -298,7 +345,7 @@ impl Capabilities {
     /// Everything this build understands.
     #[must_use]
     pub const fn ours() -> Self {
-        Self(Capability::Clipboard as u32)
+        Self(Capability::Clipboard as u32 | Capability::Files as u32)
     }
 
     #[must_use]

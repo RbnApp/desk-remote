@@ -207,6 +207,8 @@ pub struct ServiceConfig {
     pub auto_update: bool,
     /// Panels may exchange copied text with this PC ("Shared clipboard").
     pub shared_clipboard: bool,
+    /// A paired panel with control may browse and fetch this PC's files.
+    pub remote_files: bool,
 }
 
 impl Default for ServiceConfig {
@@ -227,6 +229,7 @@ impl Default for ServiceConfig {
             device_name: String::new(),
             auto_update: true,
             shared_clipboard: true,
+            remote_files: true,
         }
     }
 }

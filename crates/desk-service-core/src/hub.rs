@@ -106,6 +106,7 @@ struct State {
     deny_unattended: bool,
     /// Settings > Security "Shared clipboard" is off (inverted so the default is on).
     clipboard_off: bool,
+    remote_files_off: bool,
     session_locked: bool,
     helper_locked: bool,
     no_display: bool,
@@ -143,6 +144,17 @@ impl State {
             && viewer.joined
             && viewer.shares_clipboard
             && matches!(viewer.consent, ViewerConsent::Granted(SessionMode::Control))
+    }
+
+    /// Whether the panel `device_id` may look at and fetch this PC's files: the setting is on
+    /// and it has a session with control in front of the user's own, unlocked desktop.
+    fn remote_files_open(&self, device_id: &str, view_only: bool) -> bool {
+        !(self.remote_files_off || view_only || self.session_locked || self.helper_locked)
+            && self.viewers.values().any(|v| {
+                v.device_id == device_id
+                    && v.joined
+                    && matches!(v.consent, ViewerConsent::Granted(SessionMode::Control))
+            })
     }
 
     /// Link that carries picture and input right now.
@@ -332,6 +344,17 @@ impl Hub {
     }
 
     /// Applies Settings > Security "Shared clipboard".
+    pub fn set_remote_files(&self, on: bool) {
+        lock(&self.state).remote_files_off = !on;
+    }
+
+    /// See `State::remote_files_open`.
+    pub(crate) fn remote_files_open(&self, device_id: &str) -> bool {
+        let view_only = self.control.view_only();
+        lock(&self.state).remote_files_open(device_id, view_only)
+    }
+
+    /// Turns the shared clipboard of this PC on or off.
     pub fn set_shared_clipboard(&self, on: bool) {
         lock(&self.state).clipboard_off = !on;
     }
@@ -1003,6 +1026,7 @@ impl Hub {
             info.settings.max_upload_mb = self.transfers.max_upload_mb();
             info.settings.service_start = crate::scm::start_type();
             info.settings.shared_clipboard = !lock(&self.state).clipboard_off;
+            info.settings.remote_files = !lock(&self.state).remote_files_off;
             let _ = conn.send(&IpcMessage::AgentInfo(info));
         }
     }
@@ -1177,6 +1201,10 @@ impl Hub {
                     self.transfers.set_max_upload_mb(*mb);
                 }
                 ok
+            }
+            SettingChange::RemoteFiles(on) => {
+                self.set_remote_files(*on);
+                true
             }
             SettingChange::SharedClipboard(on) => {
                 self.set_shared_clipboard(*on);

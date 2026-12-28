@@ -399,6 +399,8 @@
     "peer_connected_body": "{peer} bu PC'ye bağlandı.",
     "peer_file_title": "Eşleşmiş bir panel dosya gönderiyor",
     "peer_file_body": "{peer} gönderiyor: {detail}",
+    "peer_fetch_title": "Eşleşmiş bir panel bu bilgisayardan dosya alıyor",
+    "peer_fetch_body": "{peer} alıyor: {detail}",
     "quit": "Desk-Remote'u kapat",
     "tailnet_error": "Tailscale: durdu, yeniden başlatılıyor…",
     "login_title": "Tailscale girişi gerekli",
@@ -449,6 +451,8 @@
     "upload_limit_hint": "Bundan büyük dosyalar reddedilir.",
     "shared_clipboard": "Ortak pano",
     "shared_clipboard_hint": "Burada ya da bağlı panelde kopyalanan metin iki tarafta da kullanılabilir",
+    "remote_files": "Eşleşmiş paneller dosya alabilsin",
+    "remote_files_hint": "Kontrol izni olan bağlı panel bu bilgisayarın dosyalarına bakabilir ve kopyalayabilir",
     "upload_limit_range": "{min} ile {max} arasında bir sayı girin.",
     "remove": "Kaldır"
   },

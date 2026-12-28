@@ -399,6 +399,8 @@
     "peer_connected_body": "{peer} is connected to this PC.",
     "peer_file_title": "A paired panel sent a file",
     "peer_file_body": "{peer} offers: {detail}",
+    "peer_fetch_title": "A paired panel fetches from this PC",
+    "peer_fetch_body": "{peer} takes: {detail}",
     "quit": "Close Desk-Remote",
     "tailnet_error": "Tailscale: stopped, restarting…",
     "login_title": "Tailscale sign-in needed",
@@ -449,6 +451,8 @@
     "upload_limit_hint": "Files bigger than this are refused.",
     "shared_clipboard": "Shared clipboard",
     "shared_clipboard_hint": "Text copied here or on the connected panel is available on both",
+    "remote_files": "Let paired panels fetch files",
+    "remote_files_hint": "A connected panel with control may browse this PC and copy files from it",
     "upload_limit_range": "Enter a number from {min} to {max}.",
     "remove": "Remove"
   },

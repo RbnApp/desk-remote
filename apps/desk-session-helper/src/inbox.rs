@@ -37,31 +37,20 @@ impl FileInbox {
 
     /// Handles one `File*` message forwarded by the service.
     pub fn handle(&mut self, msg: &Message, shared: &Shared) {
-        match msg {
-            Message::FileOffer {
-                transfer_id,
-                name,
-                size,
-                sha256,
-            } => {
-                let reply = match self.receiver.accept(transfer_id, name, *size, *sha256) {
-                    Ok(()) => {
-                        self.current_name.clone_from(name);
-                        self.current_peer = match self.announced.take() {
-                            Some((id, peer)) if id == *transfer_id => peer,
-                            _ => String::new(),
-                        };
-                        Message::FileAccept {
-                            transfer_id: transfer_id.clone(),
-                        }
-                    }
-                    Err(reason) => Message::FileReject {
-                        transfer_id: transfer_id.clone(),
-                        reason,
-                    },
+        if let Some(reply) = self.receiver.open(msg) {
+            if let Message::FileAccept { transfer_id } = &reply {
+                if let Message::FileBatch { name, .. } | Message::FileOffer { name, .. } = msg {
+                    self.current_name.clone_from(name);
+                }
+                self.current_peer = match self.announced.take() {
+                    Some((announced, peer)) if announced == *transfer_id => peer,
+                    _ => String::new(),
                 };
-                self.send(reply);
             }
+            self.send(reply);
+            return;
+        }
+        match msg {
             other => match self.receiver.handle(other) {
                 Handled::Saved { reply, path } => {
                     self.send(reply);
@@ -76,15 +65,22 @@ impl FileInbox {
                         });
                     });
                 }
-                Handled::Failed { reply } => self.send(reply),
+                Handled::Failed { reply } | Handled::Reply { reply } => self.send(reply),
                 Handled::Nothing | Handled::Progress { .. } => {}
             },
         }
     }
 
-    /// The service connection ended: nothing half written stays behind.
-    pub fn abort(&mut self) {
-        self.receiver.abort();
+    /// The panel's connection is gone: a resumable transfer keeps what arrived.
+    pub fn suspend(&mut self, transfer_id: &str) {
+        if self.receiver.current_id() == Some(transfer_id) {
+            self.receiver.suspend();
+        }
+    }
+
+    /// The service connection ended.
+    pub fn disconnect(&mut self) {
+        self.receiver.suspend();
     }
 
     fn send(&self, msg: Message) {

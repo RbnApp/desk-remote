@@ -9,7 +9,7 @@ use desk_ipc::IpcMessage;
 use desk_protocol::{FileRejectReason, Message};
 use desk_transfer::{Handled, Receiver};
 use desk_transport::Session;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver as ChannelRx, RecvTimeoutError, Sender};
@@ -54,6 +54,8 @@ pub struct TransferState {
     /// Offers waiting for the user's answer.
     pending: Mutex<HashMap<String, Sender<bool>>>,
     listener: Mutex<Option<TransferListener>>,
+    /// Batches the user already allowed: a reconnect for the same one is not asked again.
+    allowed: Mutex<HashSet<String>>,
     max_upload_mb: AtomicU32,
     received_dir: Mutex<PathBuf>,
 }
@@ -65,6 +67,7 @@ impl Default for TransferState {
             routes: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             listener: Mutex::new(None),
+            allowed: Mutex::new(HashSet::new()),
             max_upload_mb: AtomicU32::new(DEFAULT_MAX_UPLOAD_MB),
             received_dir: Mutex::new(PathBuf::new()),
         }
@@ -72,7 +75,7 @@ impl Default for TransferState {
 }
 
 /// Holds the host-wide transfer slot until dropped.
-struct Slot<'a>(&'a TransferState);
+pub(crate) struct Slot<'a>(&'a TransferState);
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
@@ -117,7 +120,19 @@ impl TransferState {
         }
     }
 
-    fn claim(&self, id: &str) -> Option<Slot<'_>> {
+    /// Makes replies of the helper for `id` arrive on the returned channel until
+    /// [`TransferState::close_route`].
+    pub(crate) fn open_route(&self, id: &str) -> ChannelRx<Message> {
+        let (tx, rx) = channel();
+        lock(&self.routes).insert(id.to_string(), tx);
+        rx
+    }
+
+    pub(crate) fn close_route(&self, id: &str) {
+        lock(&self.routes).remove(id);
+    }
+
+    pub(crate) fn claim(&self, id: &str) -> Option<Slot<'_>> {
         let mut active = lock(&self.active);
         if active.is_some() {
             return None;
@@ -134,27 +149,31 @@ impl TransferState {
     }
 }
 
-/// The offer fields, as received.
+/// What the peer asks to send.
 struct Offer {
     id: String,
     name: String,
     size: u64,
-    sha256: [u8; 32],
+    /// The `FileOffer` or `FileBatch` as received.
+    request: Message,
 }
 
 /// Where the bytes of one transfer end up.
 trait Sink {
     /// Decides on the offer. `Ok` means "accepted, send chunks".
     fn offer(&mut self, offer: &Offer, peer_name: &str) -> Result<(), FileRejectReason>;
-    /// Feeds `FileChunk`/`FileDone`; `Some(reply)` is the final verdict for the sender.
+    /// Feeds the sender's messages; `Some(reply)` goes back to it.
     fn data(&mut self, msg: &Message) -> Option<Message>;
-    /// A final verdict produced elsewhere (the helper), if one arrived.
+    /// A reply produced elsewhere (the helper), if one arrived.
     fn reply(&mut self) -> Option<Message>;
-    /// The sender cancelled or vanished.
+    /// The sender cancelled.
     fn abort(&mut self);
+    /// The connection is gone: a resumable transfer keeps what arrived.
+    fn lost(&mut self);
 }
 
-/// Serves one transfer connection whose first message was `first` (a `FileOffer`).
+/// Serves one upload connection whose first message was `first` (a `FileOffer` or, from a
+/// newer panel, a `FileBatch`).
 pub(crate) fn serve(
     session: &mut Session,
     hub: &Arc<Hub>,
@@ -162,20 +181,16 @@ pub(crate) fn serve(
     first: Message,
     peer_name: &str,
 ) -> DeskResult<()> {
-    let Message::FileOffer {
-        transfer_id,
-        name,
-        size,
-        sha256,
-    } = first
-    else {
-        return Ok(());
+    let (name, size, batch) = match &first {
+        Message::FileOffer { name, size, .. } => (name.clone(), *size, false),
+        Message::FileBatch { name, bytes, .. } => (name.clone(), *bytes, true),
+        _ => return Ok(()),
     };
     let offer = Offer {
-        id: transfer_id,
+        id: first.transfer_id().unwrap_or_default().to_string(),
         name,
         size,
-        sha256,
+        request: first,
     };
     let state = hub.transfers();
     // A paired panel offering a file is recorded and shown on the tray before anything else.
@@ -209,7 +224,7 @@ pub(crate) fn serve(
     session.send(&Message::FileAccept {
         transfer_id: offer.id.clone(),
     })?;
-    pump(session, sink.as_mut(), &offer.id, stop)
+    pump(session, sink.as_mut(), &offer.id, batch, stop)
 }
 
 /// Offered file name made safe to log and show: control characters dropped, length capped.
@@ -219,7 +234,7 @@ fn display_file_name(name: &str) -> String {
 
 /// Reads what the peer still sends for a moment before the connection closes: closing a socket
 /// with unread data resets it, and the reset can wipe out the verdict that was just sent.
-fn drain(session: &mut Session) {
+pub(crate) fn drain(session: &mut Session) {
     let until = Instant::now() + DRAIN;
     while Instant::now() < until {
         if !matches!(session.recv_timeout(SLICE), Ok(Some(_))) {
@@ -228,24 +243,44 @@ fn drain(session: &mut Session) {
     }
 }
 
-fn pump(session: &mut Session, sink: &mut dyn Sink, id: &str, stop: &AtomicBool) -> DeskResult<()> {
+/// Whether nothing more follows `reply`. A batch gets several good answers and ends when
+/// its sender closes the connection.
+fn is_final(reply: &Message, batch: bool) -> bool {
+    !batch
+        || matches!(
+            reply,
+            Message::FileReject { .. } | Message::FileResult { ok: false, .. }
+        )
+}
+
+fn pump(
+    session: &mut Session,
+    sink: &mut dyn Sink,
+    id: &str,
+    batch: bool,
+    stop: &AtomicBool,
+) -> DeskResult<()> {
     let mut last_data = Instant::now();
     while !stop.load(Ordering::SeqCst) {
-        if let Some(verdict) = sink.reply() {
-            let sent = session.send(&verdict);
-            drain(session);
-            return sent;
+        if let Some(reply) = sink.reply() {
+            last_data = Instant::now();
+            let sent = session.send(&reply);
+            if is_final(&reply, batch) {
+                drain(session);
+                return sent;
+            }
+            sent?;
         }
         let incoming = match session.recv_timeout(SLICE) {
             Ok(m) => m,
             Err(e) => {
-                sink.abort();
-                return Err(e);
+                sink.lost();
+                return if batch { Ok(()) } else { Err(e) };
             }
         };
         let Some(msg) = incoming.filter(|m| m.transfer_id() == Some(id)) else {
             if last_data.elapsed() > IDLE_TIMEOUT {
-                sink.abort();
+                sink.lost();
                 return session.send(&Message::FileResult {
                     transfer_id: id.to_string(),
                     ok: false,
@@ -259,11 +294,14 @@ fn pump(session: &mut Session, sink: &mut dyn Sink, id: &str, stop: &AtomicBool)
             sink.abort();
             return Ok(());
         }
-        if let Some(verdict) = sink.data(&msg) {
-            return session.send(&verdict);
+        if let Some(reply) = sink.data(&msg) {
+            session.send(&reply)?;
+            if is_final(&reply, batch) {
+                return Ok(());
+            }
         }
     }
-    sink.abort();
+    sink.lost();
     Ok(())
 }
 
@@ -319,15 +357,39 @@ impl<'a> LocalSink<'a> {
 impl Sink for LocalSink<'_> {
     fn offer(&mut self, offer: &Offer, peer_name: &str) -> Result<(), FileRejectReason> {
         // Limit, name and disk checks come first; nothing is shown or written for a bad offer.
-        self.receiver.check_offer(&offer.name, offer.size)?;
-        self.ask(offer, peer_name)?;
-        self.receiver
-            .accept(&offer.id, &offer.name, offer.size, offer.sha256)
+        match &offer.request {
+            Message::FileBatch {
+                name,
+                folder,
+                bytes,
+                dirs,
+                ..
+            } => {
+                self.receiver.check_batch(name, *folder, *bytes, dirs)?;
+                let allowed = &self.hub.transfers().allowed;
+                let key = format!("{peer_name}\n{}\n{name}\n{bytes}", offer.id);
+                if !lock(allowed).contains(&key) {
+                    self.ask(offer, peer_name)?;
+                    lock(allowed).insert(key);
+                }
+                self.receiver
+                    .accept_batch(&offer.id, name, *folder, *bytes, dirs)
+            }
+            Message::FileOffer { sha256, .. } => {
+                self.receiver.check_offer(&offer.name, offer.size)?;
+                self.ask(offer, peer_name)?;
+                self.receiver
+                    .accept(&offer.id, &offer.name, offer.size, *sha256)
+            }
+            _ => Err(FileRejectReason::Denied),
+        }
     }
 
     fn data(&mut self, msg: &Message) -> Option<Message> {
         match self.receiver.handle(msg) {
-            Handled::Failed { reply } | Handled::Saved { reply, .. } => Some(reply),
+            Handled::Failed { reply }
+            | Handled::Saved { reply, .. }
+            | Handled::Reply { reply } => Some(reply),
             Handled::Nothing | Handled::Progress { .. } => None,
         }
     }
@@ -339,6 +401,10 @@ impl Sink for LocalSink<'_> {
     fn abort(&mut self) {
         self.receiver.abort();
     }
+
+    fn lost(&mut self) {
+        self.receiver.suspend();
+    }
 }
 
 /// Unattended agent: the session helper writes the file as the signed-in user.
@@ -346,6 +412,7 @@ struct AgentSink<'a> {
     hub: &'a Hub,
     id: String,
     replies: ChannelRx<Message>,
+    batch: bool,
     finished: bool,
 }
 
@@ -353,12 +420,12 @@ impl<'a> AgentSink<'a> {
     /// `None` when no helper (no signed-in user) is connected.
     fn new(hub: &'a Hub, id: &str) -> Option<Self> {
         hub.helper_connected().then_some(())?;
-        let (tx, replies) = channel();
-        lock(&hub.transfers().routes).insert(id.to_string(), tx);
+        let replies = hub.transfers().open_route(id);
         Some(Self {
             hub,
             id: id.to_string(),
             replies,
+            batch: false,
             finished: false,
         })
     }
@@ -373,12 +440,8 @@ impl Sink for AgentSink<'_> {
         let sent = self.to_helper(IpcMessage::FileIncoming {
             transfer_id: offer.id.clone(),
             peer_name: peer_name.to_string(),
-        }) && self.to_helper(IpcMessage::Wire(Message::FileOffer {
-            transfer_id: offer.id.clone(),
-            name: offer.name.clone(),
-            size: offer.size,
-            sha256: offer.sha256,
-        }));
+        }) && self.to_helper(IpcMessage::Wire(offer.request.clone()));
+        self.batch = matches!(offer.request, Message::FileBatch { .. });
         if !sent {
             return Err(FileRejectReason::NoAnswer);
         }
@@ -399,7 +462,7 @@ impl Sink for AgentSink<'_> {
 
     fn reply(&mut self) -> Option<Message> {
         let msg = self.replies.try_recv().ok()?;
-        self.finished = true;
+        self.finished = is_final(&msg, self.batch);
         Some(msg)
     }
 
@@ -411,12 +474,23 @@ impl Sink for AgentSink<'_> {
             }));
         }
     }
+
+    fn lost(&mut self) {
+        if !self.batch {
+            self.abort();
+        } else if !self.finished {
+            self.finished = true;
+            self.to_helper(IpcMessage::FileSuspended {
+                transfer_id: self.id.clone(),
+            });
+        }
+    }
 }
 
 impl Drop for AgentSink<'_> {
     fn drop(&mut self) {
         // A connection that ended without a verdict (peer vanished) must not leave a partial.
-        self.abort();
-        lock(&self.hub.transfers().routes).remove(&self.id);
+        self.lost();
+        self.hub.transfers().close_route(&self.id);
     }
 }

@@ -124,6 +124,9 @@ fn serve_viewer(
     if first.as_ref().is_some_and(|m| m.transfer_id().is_some()) {
         let sender = peer_name.as_deref().unwrap_or("?");
         return match first {
+            Some(
+                request @ (Message::FileList { .. } | Message::FileFetch { .. }),
+            ) => crate::remote::serve(&mut session, hub, stop, request, sender, &device_id),
             Some(offer) => crate::transfer::serve(&mut session, hub, stop, offer, sender),
             None => Ok(()),
         };

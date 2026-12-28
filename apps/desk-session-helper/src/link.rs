@@ -1,6 +1,7 @@
 //! IPC worker: talks to the service, runs capture/encode and injects input.
 
 use crate::inbox::FileInbox;
+use desk_service_core::FileShare;
 use crate::state::{CodeInfo, Notice, Shared};
 use desk_capture::{list_monitors, CursorPos, CursorTracker, MonitorSelector, ScreenRect};
 use desk_clipboard::{SystemClipboard, Watcher};
@@ -48,6 +49,7 @@ fn peer_notice(kind: PeerActivityKind, peer: &str, detail: &str) -> Notice {
     let (title, body) = match kind {
         PeerActivityKind::Connected => ("tray.peer_connected_title", "tray.peer_connected_body"),
         PeerActivityKind::FileOffered => ("tray.peer_file_title", "tray.peer_file_body"),
+        PeerActivityKind::FileFetched => ("tray.peer_fetch_title", "tray.peer_fetch_body"),
     };
     Notice {
         title: t(title),
@@ -139,6 +141,7 @@ struct Session {
     locked: bool,
     last_lock_poll: Instant,
     inbox: FileInbox,
+    share: FileShare,
     cursor: CursorTracker,
     /// Monitor the viewers see; the cursor is reported relative to it.
     rect: Option<ScreenRect>,
@@ -162,6 +165,7 @@ impl Session {
         );
         Self {
             inbox: FileInbox::new(inbox_dir, cfg.max_upload_mb, conn.clone()),
+            share: FileShare::new(conn.clone()),
             conn,
             pipeline,
             injector: None,
@@ -314,8 +318,17 @@ impl Session {
                 transfer_id,
                 peer_name,
             } => self.inbox.announce(transfer_id, peer_name),
+            IpcMessage::FileCredit { transfer_id, bytes } => {
+                self.share.credit(&transfer_id, bytes);
+            }
+            IpcMessage::FileSuspended { transfer_id } => {
+                self.share.stop(&transfer_id);
+                self.inbox.suspend(&transfer_id);
+            }
             IpcMessage::Wire(wire) if wire.transfer_id().is_some() => {
-                self.inbox.handle(&wire, shared);
+                if !self.share.handle(&wire) {
+                    self.inbox.handle(&wire, shared);
+                }
             }
             IpcMessage::Viewers { device_ids } => shared.update(|ui| ui.viewers = device_ids),
             IpcMessage::PairingCode { code, ttl_secs } => shared.update(|ui| {
@@ -378,7 +391,8 @@ impl Session {
     }
 
     fn shutdown(&mut self) {
-        self.inbox.abort();
+        self.share.stop_all();
+        self.inbox.disconnect();
         while self.pipeline.viewer_count() > 0 {
             self.pipeline.viewer_leave();
         }

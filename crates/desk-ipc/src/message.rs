@@ -65,6 +65,11 @@ pub enum IpcMessage {
         fps: u32,
         hold: bool,
     },
+    /// Service -> helper: the connection of this resumable transfer is gone; keep what arrived.
+    /// For a fetch: stop reading.
+    FileSuspended { transfer_id: String },
+    /// Service -> helper: `bytes` of a fetched file left for the panel; the helper may read on.
+    FileCredit { transfer_id: String, bytes: u32 },
 }
 
 /// One value of the Settings window (see [`IpcMessage::ChangeSetting`]).
@@ -80,6 +85,8 @@ pub enum SettingChange {
     /// Windows service start type; the service refuses it outside service mode.
     ServiceStart(ServiceStart),
     SharedClipboard(bool),
+    /// Whether a paired panel may browse and fetch this PC's files.
+    RemoteFiles(bool),
 }
 
 /// What an update request led to (see [`IpcMessage::UpdateResult`]).
@@ -102,6 +109,8 @@ pub enum PeerActivityKind {
     Connected,
     /// A paired panel proposed a file.
     FileOffered,
+    /// A paired panel fetched a file or folder from this PC.
+    FileFetched,
 }
 
 impl IpcMessage {
@@ -129,6 +138,8 @@ impl IpcMessage {
             Self::ChangeSetting(_) => "ChangeSetting",
             Self::Shutdown => "Shutdown",
             Self::VideoRate { .. } => "VideoRate",
+            Self::FileSuspended { .. } => "FileSuspended",
+            Self::FileCredit { .. } => "FileCredit",
         }
     }
 }
@@ -187,6 +198,7 @@ mod tests {
                     latest_version: "0.1.3".to_string(),
                     last_update_check: 1_700_000_000,
                     shared_clipboard: false,
+                    remote_files: false,
                 },
             }),
             IpcMessage::ChangeSetting(SettingChange::DeviceName("Farm PC".to_string())),
@@ -219,6 +231,13 @@ mod tests {
             },
             IpcMessage::SetViewOnly { enabled: true },
             IpcMessage::Shutdown,
+            IpcMessage::FileSuspended {
+                transfer_id: "t".to_string(),
+            },
+            IpcMessage::FileCredit {
+                transfer_id: "t".to_string(),
+                bytes: 1,
+            },
             IpcMessage::VideoRate {
                 bitrate_bps: 800_000,
                 fps: 15,

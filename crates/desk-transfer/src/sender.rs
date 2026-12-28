@@ -1,12 +1,12 @@
 //! Sending side: hashes the file, offers it and streams it in chunks.
 
-use crate::MB;
+use crate::{Link, Plan, MB};
 use desk_error::DeskError;
 use desk_protocol::{FileRejectReason, Message, FILE_CHUNK_MAX};
 use desk_transport::Session;
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -109,6 +109,18 @@ pub fn prepare(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| SendError::Io("no file name".to_string()))?;
+    let sha256 = digest(path, cancel)?;
+    Ok(Prepared {
+        transfer_id,
+        path: path.to_path_buf(),
+        name,
+        size,
+        sha256,
+    })
+}
+
+fn digest(path: &Path, cancel: &AtomicBool) -> Result<[u8; 32], SendError> {
+    let io = |e: std::io::Error| SendError::Io(e.to_string());
     let mut file = File::open(path).map_err(io)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; FILE_CHUNK_MAX];
@@ -118,17 +130,108 @@ pub fn prepare(
         }
         let n = file.read(&mut buf).map_err(io)?;
         if n == 0 {
-            break;
+            return Ok(hasher.finalize().into());
         }
         hasher.update(&buf[..n]);
     }
-    Ok(Prepared {
-        transfer_id,
-        path: path.to_path_buf(),
-        name,
-        size,
-        sha256: hasher.finalize().into(),
+}
+
+/// Sends a planned file or folder to a peer with [`desk_protocol::Capability::Files`],
+/// continuing where an earlier attempt with the same [`Plan::transfer_id`] stopped.
+pub fn send_plan(
+    link: &mut dyn Link,
+    plan: &Plan,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(SendProgress),
+) -> Result<(), SendError> {
+    let id = &plan.transfer_id;
+    let outcome = batch(link, plan, cancel, &mut progress);
+    if matches!(outcome, Err(SendError::Cancelled)) {
+        let _ = link.send(&Message::FileCancel {
+            transfer_id: id.clone(),
+        });
+    }
+    outcome
+}
+
+fn batch(
+    link: &mut dyn Link,
+    plan: &Plan,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(SendProgress),
+) -> Result<(), SendError> {
+    let id = &plan.transfer_id;
+    link.send(&Message::FileBatch {
+        transfer_id: id.clone(),
+        name: plan.name.clone(),
+        folder: plan.folder,
+        bytes: plan.bytes,
+        dirs: plan.dirs.clone(),
     })
+    .map_err(SendError::net)?;
+    match wait_for(link, id, cancel, ANSWER_TIMEOUT)? {
+        Message::FileAccept { .. } => {}
+        other => return Err(refusal(other)),
+    }
+    let mut done = 0u64;
+    for file in &plan.files {
+        let prepared = Prepared {
+            transfer_id: id.clone(),
+            path: file.path.clone(),
+            name: file.rel.clone(),
+            size: file.size,
+            sha256: digest(&file.path, cancel)?,
+        };
+        link.send(&offer(&prepared)).map_err(SendError::net)?;
+        let from = match wait_for(link, id, cancel, ANSWER_TIMEOUT)? {
+            Message::FileResume { offset, .. } if offset <= file.size => offset,
+            other => return Err(refusal(other)),
+        };
+        stream(link, &prepared, from, cancel, &mut |p| {
+            progress(SendProgress {
+                sent: done + p.sent,
+                total: plan.bytes,
+            });
+        })?;
+        done += file.size;
+    }
+    if plan.folder {
+        finish(link, id, cancel)?;
+    }
+    Ok(())
+}
+
+fn offer(file: &Prepared) -> Message {
+    Message::FileOffer {
+        transfer_id: file.transfer_id.clone(),
+        name: file.name.clone(),
+        size: file.size,
+        sha256: file.sha256,
+    }
+}
+
+/// What an answer other than the expected one means.
+fn refusal(msg: Message) -> SendError {
+    match msg {
+        Message::FileReject { reason, .. } => SendError::Rejected(reason),
+        Message::FileCancel { .. } => SendError::Failed("cancelled_by_peer".to_string()),
+        Message::FileResult {
+            ok: false, error, ..
+        } => SendError::Failed(error.unwrap_or_else(|| "failed".to_string())),
+        _ => SendError::Network("unexpected answer".to_string()),
+    }
+}
+
+/// Sends `FileDone` and waits for the receiver's verdict.
+fn finish(link: &mut dyn Link, id: &str, cancel: &AtomicBool) -> Result<(), SendError> {
+    link.send(&Message::FileDone {
+        transfer_id: id.to_string(),
+    })
+    .map_err(SendError::net)?;
+    match wait_for(link, id, cancel, RESULT_TIMEOUT)? {
+        Message::FileResult { ok: true, .. } => Ok(()),
+        other => Err(refusal(other)),
+    }
 }
 
 /// Offers `file` on an authenticated session and streams it once the receiver accepts.
@@ -140,20 +243,12 @@ pub fn send_prepared(
     mut progress: impl FnMut(SendProgress),
 ) -> Result<(), SendError> {
     let id = &file.transfer_id;
-    session
-        .send(&Message::FileOffer {
-            transfer_id: id.clone(),
-            name: file.name.clone(),
-            size: file.size,
-            sha256: file.sha256,
-        })
-        .map_err(SendError::net)?;
+    session.send(&offer(file)).map_err(SendError::net)?;
     match wait_for(session, id, cancel, ANSWER_TIMEOUT)? {
         Message::FileAccept { .. } => {}
-        Message::FileReject { reason, .. } => return Err(SendError::Rejected(reason)),
-        _ => return Err(SendError::Network("unexpected answer".to_string())),
+        other => return Err(refusal(other)),
     }
-    let outcome = stream(session, file, cancel, &mut progress);
+    let outcome = stream(session, file, 0, cancel, &mut progress);
     if matches!(outcome, Err(SendError::Cancelled)) {
         let _ = session.send(&Message::FileCancel {
             transfer_id: id.clone(),
@@ -163,22 +258,29 @@ pub fn send_prepared(
 }
 
 fn stream(
-    session: &mut Session,
+    link: &mut dyn Link,
     file: &Prepared,
+    from: u64,
     cancel: &AtomicBool,
-    progress: &mut impl FnMut(SendProgress),
+    progress: &mut dyn FnMut(SendProgress),
 ) -> Result<(), SendError> {
     let id = &file.transfer_id;
     let mut src = File::open(&file.path).map_err(|e| SendError::Io(e.to_string()))?;
+    src.seek(SeekFrom::Start(from))
+        .map_err(|e| SendError::Io(e.to_string()))?;
     let mut buf = vec![0u8; FILE_CHUNK_MAX];
-    let mut sent = 0u64;
+    let mut sent = from;
+    progress(SendProgress {
+        sent,
+        total: file.size,
+    });
     while sent < file.size {
         if cancel.load(Ordering::SeqCst) {
             return Err(SendError::Cancelled);
         }
         // The receiver may abort at any time (cancel, disk full, limit exceeded).
-        if let Some(msg) = session
-            .recv_timeout(Duration::from_millis(1))
+        if let Some(msg) = link
+            .recv(Duration::from_millis(1))
             .map_err(SendError::net)?
         {
             if let Some(err) = abort_reason(&msg, id) {
@@ -193,32 +295,19 @@ fn stream(
         if n == 0 {
             return Err(SendError::Io("file changed while sending".to_string()));
         }
-        session
-            .send(&Message::FileChunk {
+        link.send(&Message::FileChunk {
                 transfer_id: id.clone(),
                 offset: sent,
                 data: buf[..n].to_vec(),
-            })
-            .map_err(SendError::net)?;
+        })
+        .map_err(SendError::net)?;
         sent += n as u64;
         progress(SendProgress {
             sent,
             total: file.size,
         });
     }
-    session
-        .send(&Message::FileDone {
-            transfer_id: id.clone(),
-        })
-        .map_err(SendError::net)?;
-    match wait_for(session, id, cancel, RESULT_TIMEOUT)? {
-        Message::FileResult { ok: true, .. } => Ok(()),
-        Message::FileResult { error, .. } => Err(SendError::Failed(
-            error.unwrap_or_else(|| "failed".to_string()),
-        )),
-        Message::FileReject { reason, .. } => Err(SendError::Rejected(reason)),
-        _ => Err(SendError::Network("unexpected answer".to_string())),
-    }
+    finish(link, id, cancel)
 }
 
 /// The error a mid-transfer message from the receiver means, if any.
@@ -240,7 +329,7 @@ fn abort_reason(msg: &Message, id: &str) -> Option<SendError> {
 
 /// Waits for the next message of transfer `id`, skipping unrelated traffic.
 fn wait_for(
-    session: &mut Session,
+    link: &mut dyn Link,
     id: &str,
     cancel: &AtomicBool,
     limit: Duration,
@@ -253,7 +342,7 @@ fn wait_for(
         if started.elapsed() > limit {
             return Err(SendError::Rejected(FileRejectReason::NoAnswer));
         }
-        let msg = session.recv_timeout(POLL).map_err(SendError::net)?;
+        let msg = link.recv(POLL).map_err(SendError::net)?;
         if let Some(msg) = msg.filter(|m| m.transfer_id() == Some(id)) {
             return Ok(msg);
         }

@@ -440,7 +440,8 @@ fn only_one_transfer_runs_at_a_time() {
 mod agent {
     use super::*;
     use desk_ipc::{pipe_access_sddl, IpcClient, IpcMessage, IpcServer};
-    use desk_transfer::{Handled, Receiver};
+    use desk_service_core::FileShare;
+    use desk_transfer::{fetch_into, plan, send_plan, Handled, Link, Receiver};
 
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(900);
 
@@ -492,31 +493,37 @@ mod agent {
             });
             let (dir, stop) = (dir.clone(), Arc::clone(&stop));
             std::thread::spawn(move || {
+                // The same two halves the real session helper runs.
                 let mut receiver = Receiver::new(dir, limit_mb);
+                let mut share = FileShare::new(helper_end.clone());
                 let mut announced = Vec::new();
                 while !stop.load(Ordering::SeqCst) {
                     let Ok(Some(msg)) = helper_end.recv_timeout(Duration::from_millis(50)) else {
                         continue;
                     };
-                    match msg {
-                        IpcMessage::FileIncoming { peer_name, .. } => announced.push(peer_name),
-                        IpcMessage::Wire(Message::FileOffer {
-                            transfer_id,
-                            name,
-                            size,
-                            sha256,
-                        }) => {
-                            let reply = match receiver.accept(&transfer_id, &name, size, sha256) {
-                                Ok(()) => Message::FileAccept { transfer_id },
-                                Err(reason) => Message::FileReject {
-                                    transfer_id,
-                                    reason,
-                                },
-                            };
-                            helper_end.send(&IpcMessage::Wire(reply)).unwrap();
+                    if let IpcMessage::Wire(wire) = &msg {
+                        if share.handle(wire) {
+                            continue;
                         }
+                    }
+                    match msg {
+                        IpcMessage::FileCredit { transfer_id, bytes } => {
+                            share.credit(&transfer_id, bytes);
+                        }
+                        IpcMessage::FileSuspended { transfer_id } => {
+                            share.stop(&transfer_id);
+                            if receiver.current_id() == Some(transfer_id.as_str()) {
+                                receiver.suspend();
+                            }
+                        }
+                        IpcMessage::FileIncoming { peer_name, .. } => announced.push(peer_name),
+                        IpcMessage::Wire(other) if receiver.open(&other).is_some_and(|reply| {
+                            helper_end.send(&IpcMessage::Wire(reply)).is_ok()
+                        }) => {}
                         IpcMessage::Wire(other) => match receiver.handle(&other) {
-                            Handled::Saved { reply, .. } | Handled::Failed { reply } => {
+                            Handled::Saved { reply, .. }
+                            | Handled::Failed { reply }
+                            | Handled::Reply { reply } => {
                                 helper_end.send(&IpcMessage::Wire(reply)).unwrap();
                             }
                             Handled::Nothing | Handled::Progress { .. } => {}
@@ -549,6 +556,212 @@ mod agent {
             self.stop.store(true, Ordering::SeqCst);
             self.helper.join().unwrap()
         }
+    }
+
+    /// A connection that dies after `left` file chunks, and counts the bytes that left.
+    struct Flaky {
+        session: Session,
+        left: usize,
+        sent: u64,
+    }
+
+    impl Flaky {
+        fn new(session: Session, left: usize) -> Self {
+            Self {
+                session,
+                left,
+                sent: 0,
+            }
+        }
+    }
+
+    impl Link for Flaky {
+        fn send(&mut self, msg: &Message) -> DeskResult<()> {
+            if let Message::FileChunk { data, .. } = msg {
+                if self.left == 0 {
+                    return Err(desk_error::DeskError::Protocol("cut".to_string()));
+                }
+                self.left -= 1;
+                self.sent += data.len() as u64;
+            }
+            self.session.send(msg)
+        }
+
+        fn recv(&mut self, timeout: Duration) -> DeskResult<Option<Message>> {
+            self.session.recv_timeout(timeout)
+        }
+    }
+
+    fn tree(rig: &Rig) -> (PathBuf, Vec<(&'static str, Vec<u8>)>) {
+        let root = rig.work.path().join("src").join("proj");
+        let files = vec![
+            ("a.bin", pattern(10)),
+            ("sub/deep/b.bin", pattern(3 * MB as usize)),
+            ("sub/empty.txt", Vec::new()),
+        ];
+        for (rel, data) in &files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, data).unwrap();
+        }
+        (root, files)
+    }
+
+    fn assert_tree(at: &Path, files: &[(&str, Vec<u8>)]) {
+        for (rel, data) in files {
+            assert_eq!(sha(&std::fs::read(at.join(rel)).unwrap()), sha(data), "{rel}");
+        }
+    }
+
+    fn until(what: &str, mut ready: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !ready() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_folder_upload_continues_after_the_connection_drops() {
+        let agent = start_agent(100, true);
+        let (root, files) = tree(&agent.rig);
+        let plan = plan(&root, Some(100), None).unwrap();
+        let never = AtomicBool::new(false);
+
+        let mut first = Flaky::new(agent.rig.client().unwrap(), 5);
+        let cut = send_plan(&mut first, &plan, &never, |_| {});
+        assert!(matches!(cut, Err(SendError::Network(_))), "{cut:?}");
+        let before = first.sent;
+        drop(first);
+        assert!(!agent.dir.join("proj").exists());
+
+        // The host needs a moment to notice; a busy host is simply asked again.
+        let mut sent = 0;
+        until("the upload did not continue", || {
+            let mut link = Flaky::new(agent.rig.client().unwrap(), usize::MAX);
+            let done = send_plan(&mut link, &plan, &never, |_| {});
+            sent += link.sent;
+            done.is_ok()
+        });
+        assert_eq!(before + sent, plan.bytes, "nothing was sent twice");
+        assert_tree(&agent.dir.join("proj"), &files);
+        agent.finish();
+    }
+
+    /// A paired panel with a viewer session, able to open more connections as the same device.
+    struct Panel {
+        port: u16,
+        identity: DeviceIdentity,
+        trust: TrustStore,
+        viewer: Session,
+    }
+
+    impl Panel {
+        fn join(rig: &Rig) -> Self {
+            let code = rig
+                .host
+                .hub()
+                .with_pairing(PairingManager::create_pairing_code)
+                .unwrap();
+            let identity = DeviceIdentity::generate().unwrap();
+            let mut trust = TrustStore::open(&rig.work.path().join("panel.json")).unwrap();
+            let mut viewer = connect(PeerTarget::loopback(rig.port)).unwrap();
+            viewer
+                .authenticate_as_client(&identity, &mut trust, Some(&code))
+                .unwrap();
+            viewer.send(&Message::ViewerJoin).unwrap();
+            Self {
+                port: rig.port,
+                identity,
+                trust,
+                viewer,
+            }
+        }
+
+        fn connect(&mut self) -> Session {
+            let mut session = connect(PeerTarget::loopback(self.port)).unwrap();
+            session
+                .authenticate_as_client(&self.identity, &mut self.trust, None)
+                .unwrap();
+            session
+        }
+
+        fn list(&mut self, path: &str) -> (Vec<String>, Option<String>) {
+            let mut session = self.connect();
+            session
+                .send(&Message::FileList {
+                    transfer_id: new_transfer_id(),
+                    path: path.to_string(),
+                })
+                .unwrap();
+            loop {
+                match session.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    Some(Message::FileListing { entries, error, .. }) => {
+                        return (entries.into_iter().map(|e| e.name).collect(), error)
+                    }
+                    Some(_) => {}
+                    None => panic!("no listing"),
+                }
+            }
+        }
+
+        fn fetch(&mut self, path: &Path, into: &Path) -> Result<PathBuf, SendError> {
+            let mut receiver = Receiver::new(into.to_path_buf(), 100);
+            fetch_into(
+                &mut self.connect(),
+                &mut receiver,
+                &new_transfer_id(),
+                path.to_str().unwrap(),
+                &AtomicBool::new(false),
+                |_| {},
+            )
+        }
+    }
+
+    #[test]
+    fn a_panel_with_control_lists_and_fetches_until_view_only() {
+        let agent = start_agent(100, true);
+        let (root, files) = tree(&agent.rig);
+        let mut panel = Panel::join(&agent.rig);
+        let parent = root.parent().unwrap().to_str().unwrap().to_string();
+        until("the viewer never got control", || {
+            panel.list(&parent).1.is_none()
+        });
+        assert_eq!(panel.list(&parent).0, ["proj"]);
+        assert_eq!(panel.list(r"\\server\share").1.as_deref(), Some("bad_path"));
+
+        let into = agent.rig.work.path().join("fetched");
+        let got = panel.fetch(&root, &into).unwrap();
+        assert_eq!(got, into.join("proj"));
+        assert_tree(&got, &files);
+        let one = panel.fetch(&root.join("sub/deep/b.bin"), &into).unwrap();
+        assert_eq!(sha(&std::fs::read(one).unwrap()), sha(&files[1].1));
+        assert_eq!(
+            panel.fetch(&root.join("missing"), &into),
+            Err(SendError::Failed("read_failed".to_string()))
+        );
+
+        // A panel that never opened a session has no control, so it gets nothing.
+        let mut stranger = Panel::join(&agent.rig);
+        stranger.viewer.send(&Message::ViewerLeave).unwrap();
+        until("leaving did not end access", || {
+            stranger.list(&parent).1.as_deref() == Some("not_allowed")
+        });
+
+        for off in [true, false] {
+            if off {
+                agent.rig.host.hub().set_remote_files(false);
+            } else {
+                agent.rig.host.hub().set_remote_files(true);
+                agent.rig.host.hub().set_view_only(true);
+            }
+            assert_eq!(panel.list(&parent).1.as_deref(), Some("not_allowed"));
+            assert_eq!(
+                panel.fetch(&root, &into),
+                Err(SendError::Rejected(FileRejectReason::Denied))
+            );
+        }
+        agent.finish();
     }
 
     #[test]
