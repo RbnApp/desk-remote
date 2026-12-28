@@ -25,26 +25,27 @@ fn main() {
     }
 
     let exe = std::env::current_exe().expect("exe");
-    let target_dir = exe
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("target dir")
-        .to_path_buf();
-    let dll_src = target_dir.join("desk_remote_menu.dll");
-    if !dll_src.is_file() {
+    // How deep the test binary sits below the profile folder depends on the cargo version
+    // (`debug/deps/` or `debug/build/<package>/<hash>/out/`), so the DLL is searched upwards.
+    let find_dll = || {
+        exe.ancestors()
+            .map(|dir| dir.join("desk_remote_menu.dll"))
+            .find(|dll| dll.is_file())
+    };
+    let dll_src = find_dll().unwrap_or_else(|| {
         // `cargo test` does not link the package's own cdylib; build it (the test run holds no cargo lock).
         let mut build =
             std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
         build.args(["build", "-p", "desk-shell-ext"]);
-        if target_dir.ends_with("release") {
+        if exe.ancestors().any(|dir| dir.ends_with("release")) {
             build.arg("--release");
         }
         assert!(
             build.status().expect("cargo").success(),
             "cargo build failed"
         );
-    }
-    assert!(dll_src.is_file(), "missing {}", dll_src.display());
+        find_dll().expect("desk_remote_menu.dll above the test binary")
+    });
     let work = std::env::temp_dir().join(format!("desk-menu-com-{}", std::process::id()));
     std::fs::create_dir_all(&work).expect("work dir");
     let dll = work.join("desk_remote_menu.dll");
