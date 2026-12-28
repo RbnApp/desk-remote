@@ -12,7 +12,7 @@ const DEFAULT_LIMIT_MB = 100;
 const MIN_LIMIT_MB = 1;
 const MAX_LIMIT_MB = 1024;
 const SPEED_SMOOTHING = 0.4;
-const KNOWN_ERRORS = ["too_large", "denied", "no_answer", "busy", "disk_full", "unsupported_folder", "hash_mismatch", "cancelled", "cancelled_by_peer", "network", "read_failed", "timeout", "unpaired"];
+const KNOWN_ERRORS = ["too_large", "denied", "no_answer", "busy", "disk_full", "unsupported_folder", "hash_mismatch", "cancelled", "cancelled_by_peer", "network", "read_failed", "timeout", "unpaired", "is_link", "bad_name", "too_many_files", "old_version", "no_access", "bad_path", "not_allowed"];
 
 /** Live transfer state; `available` is false when the build has no transfer commands. */
 export const tx = {
@@ -32,6 +32,23 @@ const OFFER_KEY = "tx-offer";
 
 // ---------- helpers ----------
 
+export const errText = (code) => t(`transfer.err.${KNOWN_ERRORS.includes(code) ? code : "unknown"}`);
+
+/** "1:05" or "2:03:00". */
+function clock(seconds) {
+  const s = Math.max(1, Math.round(seconds));
+  const two = (n) => String(n).padStart(2, "0");
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+}
+
+const speedText = (item) => (item.speed > 0 ? t("transfer.list.speed", { v: humanSize(item.speed) }) : "");
+const leftText = (item) => {
+  if (item.retrying) return t("transfer.list.retrying");
+  return item.speed > 0 && item.total > item.sent ? t("transfer.list.left", { t: clock((item.total - item.sent) / item.speed) }) : "";
+};
+
 export function humanSize(bytes) {
   if (bytes >= 1024 * MIB) return `${(bytes / (1024 * MIB)).toFixed(1)} GB`;
   if (bytes >= MIB) return `${(bytes / MIB).toFixed(bytes >= 10 * MIB ? 0 : 1)} MB`;
@@ -40,9 +57,10 @@ export function humanSize(bytes) {
 }
 
 const baseName = (path) => String(path).split(/[\\/]/).pop();
-const errText = (code) => t(`transfer.err.${KNOWN_ERRORS.includes(code) ? code : "unknown"}`);
 /** Why a picked item cannot be sent ("" = it can). `kind` is file|folder|network|missing. */
 const blockReason = (entry) => {
+  // A folder's size is only known once it has been read; the sender checks its limit then.
+  if (entry.kind === "folder") return "";
   if (entry.kind !== "file") return entry.kind;
   return entry.size > tx.limitMb * MIB ? "too_large" : "";
 };
@@ -148,7 +166,7 @@ function fileRow(entry) {
   const note = reason
     ? `<span class="badge warning">${ic("alert")}${t(`transfer.pick.${reason}`, { mb: tx.limitMb })}</span>`
     : "";
-  return `<li class="frow ${reason ? "blocked" : ""}"><span class="fname" title="${esc(entry.path)}">${esc(entry.name)}</span><span class="fsize">${entry.kind === "file" ? humanSize(entry.size) : ""}</span>${note}</li>`;
+  return `<li class="frow ${reason ? "blocked" : ""}"><span class="fname" title="${esc(entry.path)}">${esc(entry.name)}</span><span class="fsize">${entry.kind === "file" ? humanSize(entry.size) : entry.kind === "folder" ? t("transfer.pick.folder_note") : ""}</span>${note}</li>`;
 }
 
 function pcOption(pc, selected) {
@@ -187,7 +205,8 @@ function paintPickFooter() {
 }
 
 function pickBody() {
-  return `<section aria-label="${esc(t("transfer.pick.files"))}"><ul class="flist">${tx.pick.entries.map(fileRow).join("")}</ul></section>
+  return `<section aria-label="${esc(t("transfer.pick.files"))}"><ul class="flist">${tx.pick.entries.map(fileRow).join("")}</ul>
+      <button class="btn sm ghost" data-act="tx-add-folder">${ic("plus")}${t("transfer.pick.add_folder")}</button></section>
     <div class="search">${ic("search")}<label class="sr" for="txq">${t("transfer.pick.search")}</label><input id="txq" class="input" type="search" autocomplete="off" placeholder="${esc(t("transfer.pick.search_ph"))}"></div>
     <div class="pclist" id="txPcs" role="radiogroup" aria-label="${esc(t("transfer.pick.pcs"))}">${pcListHtml()}</div>
     <p class="hint" id="txHint" role="status"></p>`;
@@ -236,6 +255,17 @@ async function sendPick() {
   }
 }
 
+async function addFolder() {
+  const paths = await invoke("transfer_pick_files", { folder: true }).catch(() => []);
+  const fresh = (paths ?? []).filter((p) => !tx.pick?.entries.some((e) => e.path === p));
+  if (!fresh.length) return;
+  const added = await inspect(fresh);
+  if (!tx.pick) return;
+  tx.pick.entries.push(...added);
+  modalEl(PICK_KEY).querySelector(".flist").innerHTML = tx.pick.entries.map(fileRow).join("");
+  paintPickFooter();
+}
+
 async function pickFilesFor(deviceId) {
   try {
     const paths = await invoke("transfer_pick_files");
@@ -247,7 +277,7 @@ async function pickFilesFor(deviceId) {
 
 // ---------- transfer list ----------
 
-function addItem(id, init) {
+export function addItem(id, init) {
   tx.items.set(id, { id, sent: 0, total: 0, state: "run", speed: 0, at: Date.now(), error: "", ...init });
   paintTray();
 }
@@ -260,12 +290,14 @@ function itemHtml(item) {
   if (item.state === "run") {
     return `<li class="titem" data-tid="${esc(item.id)}">${name}
       <div class="tbar" role="progressbar" aria-label="${esc(item.name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent(item)}"><i style="width:${percent(item)}%"></i></div>
-      <div class="tmeta"><span class="tpct">${percent(item)}%</span><span class="tspd">${item.speed ? t("transfer.list.speed", { v: humanSize(item.speed) }) : ""}</span><span class="spacer"></span>
+      <div class="tmeta"><span class="tpct">${percent(item)}%</span><span class="tspd">${speedText(item)}</span><span class="tleft">${leftText(item)}</span><span class="spacer"></span>
       <button class="btn sm" data-act="tx-cancel" data-id="${esc(item.id)}" aria-label="${esc(t("transfer.list.cancel_named", { name: item.name }))}">${ic("x")}${t("transfer.list.cancel")}</button></div></li>`;
   }
   const ok = item.state === "ok";
   const text = ok
-    ? item.dir === "in"
+    ? item.dir === "get"
+      ? t("transfer.list.fetched", { path: esc(item.saved) })
+      : item.dir === "in"
       ? t("transfer.list.received", { name: esc(item.name) })
       : t("transfer.list.sent", { name: esc(item.name), pc: esc(item.peer) })
     : t("transfer.list.failed", { name: esc(item.name), reason: errText(item.error) });
@@ -294,29 +326,35 @@ function paintBand() {
     .join("");
 }
 
-function onProgress({ transfer_id: id, name, sent, total }) {
+function onProgress({ transfer_id: id, name, sent, total, retrying }) {
   let item = tx.items.get(id);
   if (!item) {
-    addItem(id, { name, total, peer: "", dir: "out" });
+    addItem(id, { name, total: total ?? 0, peer: "", dir: "out" });
     item = tx.items.get(id);
   }
   const now = Date.now();
-  const rate = ((sent - item.sent) / Math.max(1, now - item.at)) * 1000;
-  Object.assign(item, { sent, total, speed: item.speed ? item.speed + (rate - item.speed) * SPEED_SMOOTHING : rate, at: now });
+  if (retrying) {
+    Object.assign(item, { retrying: true, speed: 0 });
+  } else {
+    // The first report after a reconnect jumps to where it resumes; that is not speed.
+    const rate = item.retrying ? 0 : ((sent - item.sent) / Math.max(1, now - item.at)) * 1000;
+    Object.assign(item, { sent, total, retrying: false, speed: item.speed ? item.speed + (rate - item.speed) * SPEED_SMOOTHING : rate, at: now });
+  }
   const row = document.querySelector(`.titem[data-tid="${CSS.escape(id)}"]`);
   const bar = row?.querySelector(".tbar");
   if (!bar) return paintTray();
   bar.setAttribute("aria-valuenow", percent(item));
   bar.firstElementChild.style.width = `${percent(item)}%`;
   row.querySelector(".tpct").textContent = `${percent(item)}%`;
-  row.querySelector(".tspd").textContent = t("transfer.list.speed", { v: humanSize(item.speed) });
+  row.querySelector(".tspd").textContent = speedText(item);
+  row.querySelector(".tleft").textContent = leftText(item);
   const rx = document.querySelector(`#xband .band .bm`);
   if (rx && item.dir === "in") rx.textContent = `${percent(item)}%`;
 }
 
-function onDone({ transfer_id: id, name, ok, error }) {
+function onDone({ transfer_id: id, name, ok, error, saved }) {
   const item = tx.items.get(id) ?? (addItem(id, { name, peer: "", dir: "out" }), tx.items.get(id));
-  Object.assign(item, { state: ok ? "ok" : "fail", error: error ?? "", sent: ok ? item.total : item.sent });
+  Object.assign(item, { state: ok ? "ok" : "fail", error: error ?? "", saved: saved ?? "", sent: ok ? item.total : item.sent });
   paintTray();
   if (ok || error === "cancelled") setTimeout(() => dismiss(id), DONE_LINGER_MS);
 }
@@ -373,6 +411,7 @@ async function answerOffer(accept) {
 export const transferActions = {
   "tx-card": (el) => pickFilesFor(el.dataset.id),
   "tx-pick-cancel": () => closePick(),
+  "tx-add-folder": () => addFolder(),
   "tx-pick-send": () => pickFooterState().ready && sendPick(),
   "tx-cancel": (el) => invoke("transfer_cancel", { transferId: el.dataset.id }).catch(() => toast(t("error.unknown"))),
   "tx-dismiss": (el) => dismiss(el.dataset.id),

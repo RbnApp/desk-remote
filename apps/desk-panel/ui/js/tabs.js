@@ -1,4 +1,5 @@
-// Tab strip: one tab per connected PC, two-up button, Ctrl+Tab switching and file drop on a tab.
+// Tab strip: one tab per connected PC, two-up button, Ctrl+Tab switching and file drop on a tab
+// or on a PC's screen.
 
 import { S, $, esc, go, ic, hooks as coreHooks, t } from "./core.js";
 import { armHideAll, closeSession, focusedViewer, hooks, selectSession, sessions, syncActive, toggleSplit, workspace } from "./viewer.js";
@@ -63,26 +64,28 @@ document.addEventListener(
   true,
 );
 
-// ---------- dropping files on a tab ----------
+// ---------- dropping files on a tab or a screen ----------
 
-const tabAt = (position) => {
+const DROP_TARGETS = "#tabs .tab, .vpane";
+
+const targetAt = (position) => {
   const ratio = window.devicePixelRatio || 1;
-  return document.elementFromPoint(position.x / ratio, position.y / ratio)?.closest("#tabs .tab") ?? null;
+  return document.elementFromPoint(position.x / ratio, position.y / ratio)?.closest(DROP_TARGETS) ?? null;
 };
 
-const markDrop = (tab) => {
-  document.querySelectorAll("#tabs .tab.drop").forEach((el) => el !== tab && el.classList.remove("drop"));
-  tab?.classList.add("drop");
+const markDrop = (target) => {
+  document.querySelectorAll(".drop").forEach((el) => el !== target && el.classList.remove("drop"));
+  target?.classList.add("drop");
 };
 
 export async function startTabs() {
   const { listen } = window.__TAURI__.event;
-  await listen("tauri://drag-over", (e) => markDrop(tabAt(e.payload.position)));
+  await listen("tauri://drag-over", (e) => markDrop(targetAt(e.payload.position)));
   await listen("tauri://drag-leave", () => markDrop(null));
   await listen("tauri://drag-drop", (e) => {
-    const tab = tabAt(e.payload.position);
+    const target = targetAt(e.payload.position);
     markDrop(null);
-    if (tab && e.payload.paths?.length) openPick(e.payload.paths, tab.dataset.pc);
+    if (target && e.payload.paths?.length) openPick(e.payload.paths, target.dataset.pc);
   });
 }
 

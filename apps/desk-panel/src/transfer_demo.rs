@@ -85,8 +85,45 @@ pub fn transfer_inspect(paths: Vec<String>) -> Vec<FileEntry> {
 }
 
 #[tauri::command]
-pub fn transfer_pick_files() -> Vec<String> {
+pub fn transfer_pick_files(folder: Option<bool>) -> Vec<String> {
+    if folder.unwrap_or(false) {
+        return vec![PICK_FILES[3].0.to_string()];
+    }
     vec![PICK_FILES[0].0.to_string(), PICK_FILES[1].0.to_string()]
+}
+
+/// A small fake remote disk.
+#[tauri::command]
+pub fn remote_list(path: String) -> Result<serde_json::Value, String> {
+    let row = |name: &str, is_dir: bool, size: u64| serde_json::json!({"name": name, "is_dir": is_dir, "size": size});
+    if path.to_lowercase().contains("denied") {
+        return Err("no_access".to_string());
+    }
+    let entries = if path.is_empty() {
+        vec![
+            row(r"C:\Users\demo\Desktop", true, 0),
+            row(r"C:\Users\demo\Documents", true, 0),
+            row(r"C:\", true, 0),
+        ]
+    } else {
+        vec![
+            row("Reports", true, 0),
+            row("denied", true, 0),
+            row("Budget.xlsx", false, 2 * MIB),
+            row("Site-Video-big.mp4", false, 250 * MIB),
+        ]
+    };
+    Ok(serde_json::json!({"path": path, "entries": entries, "truncated": false}))
+}
+
+#[tauri::command]
+pub fn transfer_fetch(
+    app: AppHandle,
+    state: State<'_, DemoTransfer>,
+    device_id: String,
+    path: String,
+) -> String {
+    transfer_send(app, state, device_id, vec![path]).concat()
 }
 
 #[tauri::command]
@@ -162,9 +199,6 @@ fn run_send(app: &AppHandle, id: &str, file: &FileEntry, limit_mb: u64, cancel: 
             serde_json::json!({"transfer_id": id, "name": file.name, "ok": ok, "error": error}),
         );
     };
-    if file.is_dir {
-        return done(false, Some("unsupported_folder"));
-    }
     let plan = planned_error(&file.name, file.size, limit_mb);
     if matches!(plan, Some("too_large" | "no_answer" | "denied" | "busy")) {
         std::thread::sleep(STEP_DELAY * 4);

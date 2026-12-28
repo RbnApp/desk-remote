@@ -547,17 +547,59 @@ pub fn transfer_send(
     device_id: String,
     paths: Vec<String>,
 ) -> Result<Vec<String>, String> {
-    let (pc, limit) = {
-        let cfg = lock(&state.config);
-        let pc = cfg.paired_pcs.iter().find(|p| p.id == device_id).cloned();
-        (pc, cfg.max_upload_mb)
-    };
-    let pc = pc.ok_or_else(|| "unpaired".to_string())?;
+    let (pc, limit) = paired(&state, &device_id)?;
     // Sending a file is activity on that PC's session.
     state.sessions.touch(&device_id);
     Ok(state
         .transfers
         .send(&state.backend, &pc, paths, limit, &emitter(app)))
+}
+
+/// Lists one folder of a paired PC (empty path: the starting places).
+#[cfg(not(feature = "demo"))]
+#[tauri::command]
+pub async fn remote_list(
+    state: State<'_, AppState>,
+    device_id: String,
+    path: String,
+) -> Result<serde_json::Value, String> {
+    let pc = paired(&state, &device_id)?.0;
+    let backend = Arc::clone(&state.backend);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::transfer::remote_list(backend.as_ref(), &pc, path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Fetches a file or folder of a paired PC into the received-files folder; returns its id.
+#[cfg(not(feature = "demo"))]
+#[tauri::command]
+pub fn transfer_fetch(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+    path: String,
+) -> Result<String, String> {
+    let (pc, limit) = paired(&state, &device_id)?;
+    let into = desk_paths::DeskPaths::default().received_files_dir();
+    state.sessions.touch(&device_id);
+    Ok(state.transfers.fetch(
+        &state.backend,
+        &pc,
+        path,
+        into,
+        limit,
+        &emitter(app),
+    ))
+}
+
+/// The paired PC and the configured transfer limit.
+#[cfg(not(feature = "demo"))]
+fn paired(state: &AppState, device_id: &str) -> Result<(desk_config::PairedPc, u32), String> {
+    let cfg = lock(&state.config);
+    let pc = cfg.paired_pcs.iter().find(|p| p.id == device_id).cloned();
+    Ok((pc.ok_or_else(|| "unpaired".to_string())?, cfg.max_upload_mb))
 }
 
 /// Cancels a queued or running transfer.
@@ -606,15 +648,24 @@ pub fn transfer_inspect(paths: Vec<String>) -> Vec<crate::transfer::FileInfo> {
     crate::transfer::inspect(&paths)
 }
 
-/// Opens the native file picker; empty when the user cancels.
+/// Opens the native file (or folder) picker; empty when the user cancels.
 #[cfg(not(feature = "demo"))]
 #[tauri::command]
-pub async fn transfer_pick_files(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+pub async fn transfer_pick_files(
+    app: tauri::AppHandle,
+    folder: Option<bool>,
+) -> Result<Vec<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let picked =
-        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_files())
-            .await
-            .map_err(|e| e.to_string())?;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file();
+        if folder.unwrap_or(false) {
+            dialog.blocking_pick_folders()
+        } else {
+            dialog.blocking_pick_files()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(picked
         .unwrap_or_default()
         .into_iter()

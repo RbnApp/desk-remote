@@ -375,3 +375,7 @@ body.fs #tabs{display:none}
 .app.fs .vpane{position:relative}
 .workspace.two-up .vbar .pill:not(.host) span{display:none}
 @media (max-width:980px){.workspace.two-up .vbar .stat>span:first-child,.workspace.two-up .vbar .badge{display:none}}
+.vpane.drop .stage{outline:2px dashed var(--accent);outline-offset:-4px}
+.rlist{max-height:320px}
+.frow .rname{flex:1;min-width:0;display:flex;align-items:center;gap:var(--s2);justify-content:flex-start}
+.rpath{overflow-wrap:anywhere}

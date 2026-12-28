@@ -9,6 +9,7 @@ import { RemoteCursor } from "./cursor.js";
 import { attachInput } from "./input.js";
 import { loadPcs } from "./list.js";
 import { Outage, RETRY_WINDOW_MIN } from "./reconnect.js";
+import { openRemoteFiles } from "./remote.js";
 
 /** While lost: how often the countdown repaints and the PC list is asked about this PC. */
 const LOST_TICK_MS = 1000;
@@ -134,6 +135,7 @@ class Viewer {
     return `<button class="btn sm" data-act="disconnect">${ic("power")}<span class="opt">${t("view.disconnect")}</span><span class="sr">${t("view.disconnect")}</span></button>
     <span class="sep"></span><span class="vname" title="${esc(this.pc.name)}">${esc(this.pc.name)}</span>${badge}<span class="spacer"></span>
     ${liveParts}${demo}
+    ${live && this.control && !this.hostViewOnly ? `<button class="btn sm" data-act="v-files" title="${esc(t("transfer.remote.button_hint"))}">${ic("copy")}<span class="opt">${t("transfer.remote.button")}</span><span class="sr">${t("transfer.remote.button")}</span></button>` : ""}
     <button class="btn sm icon" data-act="fs" aria-label="${fsLabel}" title="${fsLabel}">${ic(workspace.fs ? "shrink" : "expand")}</button>`;
   }
 
@@ -632,6 +634,7 @@ export const viewerActions = {
   fs: () => toggleFullscreen(),
   "v-retry": (el) => paneViewer(el)?.retryNow(),
   "keep-alive": (el) => paneViewer(el)?.keepAlive(),
+  "v-files": (el) => openRemoteFiles(paneViewer(el)?.pc.id),
   "demo-drop": (el) => invoke("demo_drop").catch(() => {}),
   "demo-toggle-screen": (el) => {
     const v = paneViewer(el);

@@ -6,6 +6,7 @@ import { confirmUnpair, doRename, doUnpair, loadPcs, openRename, refreshResults 
 import "./ctxmenu.js";
 import { incomingActions, setIncomingEnabled, startIncoming } from "./incoming.js";
 import { startTransfer, transferActions } from "./transfer.js";
+import { remoteActions } from "./remote.js";
 import { onCodeInput, onTargetInput, pair, pickTarget, resetPair, submitPair } from "./pair.js";
 import {
   cancelTailscaleConnect,
@@ -46,6 +47,7 @@ const actions = {
   ...tabActions,
   ...incomingActions,
   ...transferActions,
+  ...remoteActions,
   ...updateActions,
 };
 
