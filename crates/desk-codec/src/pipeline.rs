@@ -19,7 +19,7 @@ use crate::encoder::{create_encoder, VideoEncoder};
 use crate::settings::{fit_dimensions, EncoderSettings};
 use desk_capture::{Capturer, FramePacer, Grab, MonitorSelector};
 use desk_error::{DeskError, DeskResult};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,6 +29,8 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 /// First delay before rebuilding a failed session; doubles up to [`MAX_RESTART_DELAY`].
 const MIN_RESTART_DELAY: Duration = Duration::from_millis(500);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(5);
+/// A hold that is not repeated ends by itself, so a lost release cannot freeze the picture.
+const HOLD_EXPIRES: Duration = Duration::from_secs(1);
 
 /// Receives the encoded stream. Implemented by the transport layer.
 pub trait EncodedSink: Send + Sync {
@@ -98,6 +100,46 @@ struct Shared {
     want_keyframe: AtomicBool,
     counters: Counters,
     encoder_name: Mutex<String>,
+    /// Runtime caps of the link (`0` = none) and the pause while it drains.
+    rate_bps: AtomicU32,
+    rate_fps: AtomicU32,
+    held_until: Mutex<Option<Instant>>,
+}
+
+impl Shared {
+    fn set_rate(&self, bitrate_bps: u32, fps: u32, hold: bool) {
+        self.rate_bps.store(bitrate_bps, Ordering::Relaxed);
+        self.rate_fps.store(fps, Ordering::Relaxed);
+        if let Ok(mut until) = self.held_until.lock() {
+            *until = hold.then(|| Instant::now() + HOLD_EXPIRES);
+        }
+    }
+
+    fn held(&self) -> bool {
+        self.held_until
+            .lock()
+            .is_ok_and(|until| until.is_some_and(|t| Instant::now() < t))
+    }
+}
+
+/// Frame rate and encoder bitrate under the link caps. The encoder keeps believing in
+/// `configured` frames per second, so its bitrate is scaled to give the wanted bits per second.
+fn limited(configured: u32, full_bps: u32, cap_bps: u32, cap_fps: u32) -> (u32, u32) {
+    let fps = if cap_fps == 0 {
+        configured
+    } else {
+        cap_fps.clamp(1, configured.max(1))
+    };
+    let wanted = if cap_bps == 0 {
+        full_bps
+    } else {
+        cap_bps.min(full_bps)
+    };
+    let encoder = u64::from(wanted) * u64::from(configured.max(1)) / u64::from(fps.max(1));
+    (
+        fps,
+        u32::try_from(encoder).unwrap_or(full_bps).min(full_bps),
+    )
 }
 
 #[derive(Default)]
@@ -123,6 +165,9 @@ impl MediaPipeline {
                 want_keyframe: AtomicBool::new(true),
                 counters: Counters::default(),
                 encoder_name: Mutex::new(String::new()),
+                rate_bps: AtomicU32::new(0),
+                rate_fps: AtomicU32::new(0),
+                held_until: Mutex::new(None),
             }),
             control: Mutex::new(Control::default()),
         }
@@ -140,6 +185,7 @@ impl MediaPipeline {
         control.viewers += 1;
         self.shared.want_keyframe.store(true, Ordering::SeqCst);
         if control.worker.is_none() {
+            self.shared.set_rate(0, 0, false);
             self.shared.stop.store(false, Ordering::SeqCst);
             let shared = Arc::clone(&self.shared);
             let handle = std::thread::Builder::new()
@@ -175,6 +221,12 @@ impl MediaPipeline {
     /// screen is static.
     pub fn request_keyframe(&self) {
         self.shared.want_keyframe.store(true, Ordering::SeqCst);
+    }
+
+    /// Caps bitrate and frame rate while the picture runs (`0` = the configured value) and
+    /// pauses new frames while `hold` is set.
+    pub fn set_rate(&self, bitrate_bps: u32, fps: u32, hold: bool) {
+        self.shared.set_rate(bitrate_bps, fps, hold);
     }
 
     pub fn stats(&self) -> PipelineStats {
@@ -276,6 +328,7 @@ fn run_session(shared: &Shared) -> DeskResult<SessionEnd> {
     let mut pacer = FramePacer::new(config.fps);
     let started = Instant::now();
     let mut reported_missed = 0u64;
+    let (mut fps, mut bitrate) = (config.fps, settings.bitrate_bps);
     while !shared.stop.load(Ordering::SeqCst) {
         pacer.wait_next();
         shared.counters.ticks.fetch_add(1, Ordering::Relaxed);
@@ -286,6 +339,29 @@ fn run_session(shared: &Shared) -> DeskResult<SessionEnd> {
                 .missed
                 .fetch_add(missed - reported_missed, Ordering::Relaxed);
             reported_missed = missed;
+        }
+
+        let (next_fps, next_bitrate) = limited(
+            config.fps,
+            settings.bitrate_bps,
+            shared.rate_bps.load(Ordering::Relaxed),
+            shared.rate_fps.load(Ordering::Relaxed),
+        );
+        if next_fps != fps {
+            fps = next_fps;
+            pacer = FramePacer::new(fps);
+            reported_missed = 0;
+        }
+        // Small steps are not worth reconfiguring the encoder.
+        if next_bitrate.abs_diff(bitrate) > bitrate / 20 {
+            bitrate = next_bitrate;
+            if let Err(e) = encoder.set_bitrate(bitrate) {
+                tracing::warn!(error = %e, bitrate_bps = bitrate, "bitrate change refused");
+            }
+        }
+        // Not capturing keeps the newest screen for the next frame and the H.264 chain whole.
+        if shared.held() {
+            continue;
         }
 
         let grab = capturer.acquire(0)?;
@@ -330,5 +406,18 @@ fn trim_working_set() {
     // SAFETY: operates on the current process handle only.
     unsafe {
         let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::limited;
+
+    #[test]
+    fn link_caps_scale_the_encoder_bitrate_to_the_frame_rate() {
+        assert_eq!(limited(30, 9_000_000, 0, 0), (30, 9_000_000));
+        assert_eq!(limited(30, 9_000_000, 800_000, 15), (15, 1_600_000));
+        assert_eq!(limited(30, 9_000_000, 20_000_000, 0), (30, 9_000_000));
+        assert_eq!(limited(15, 1_000_000, 900_000, 10), (10, 1_000_000));
     }
 }

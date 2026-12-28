@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 # Software H.264 fallback (Cisco OpenH264, built from source; install `nasm` for usable speed).
-software-fallback = ["dep:openh264"]
+software-fallback = ["dep:openh264", "dep:openh264-sys2"]
 
 [dependencies]
 desk-error = { workspace = true }
@@ -19,6 +19,7 @@ tracing = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 openh264 = { version = "0.9", optional = true }
+openh264-sys2 = { version = "0.9", optional = true }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

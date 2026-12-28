@@ -20,6 +20,8 @@ mod engine;
 mod host;
 mod hub;
 mod launch;
+mod link_rate;
+mod outbox;
 pub mod role;
 mod scm;
 mod self_update;

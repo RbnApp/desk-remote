@@ -268,6 +268,11 @@ impl Session {
             IpcMessage::Wire(Message::ViewerJoin) => self.join(),
             IpcMessage::Wire(Message::ViewerLeave) => self.leave(),
             IpcMessage::Wire(Message::RequestKeyframe) => self.pipeline.request_keyframe(),
+            IpcMessage::VideoRate {
+                bitrate_bps,
+                fps,
+                hold,
+            } => self.pipeline.set_rate(bitrate_bps, fps, hold),
             IpcMessage::Wire(Message::InputEvent(payload)) => self.input(payload),
             IpcMessage::FileIncoming {
                 transfer_id,

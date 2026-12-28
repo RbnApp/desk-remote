@@ -4,6 +4,8 @@
 //! Usage: remote_do --host IP --data-dir D --steps "shot:E:/a.h264;click:32768,32768;key:win;text:game bar;wait:800"
 //! `D` must hold copies of `panel_identity.key` and `trusted_hosts.dat`.
 
+#![allow(clippy::print_stdout)]
+
 use desk_crypto::{DeviceIdentity, TrustStore};
 use desk_error::{DeskError, DeskResult};
 use desk_protocol::{InputPayload, Message};
@@ -13,11 +15,32 @@ use std::time::{Duration, Instant};
 
 fn scan(c: char) -> Option<u32> {
     Some(match c {
-        'q' => 0x10, 'w' => 0x11, 'e' => 0x12, 'r' => 0x13, 't' => 0x14, 'y' => 0x15,
-        'u' => 0x16, 'o' => 0x18, 'p' => 0x19, 'a' => 0x1E, 's' => 0x1F, 'd' => 0x20,
-        'f' => 0x21, 'g' => 0x22, 'h' => 0x23, 'j' => 0x24, 'k' => 0x25, 'l' => 0x26,
-        'z' => 0x2C, 'x' => 0x2D, 'c' => 0x2E, 'v' => 0x2F, 'b' => 0x30, 'n' => 0x31,
-        'm' => 0x32, ' ' => 0x39,
+        'q' => 0x10,
+        'w' => 0x11,
+        'e' => 0x12,
+        'r' => 0x13,
+        't' => 0x14,
+        'y' => 0x15,
+        'u' => 0x16,
+        'o' => 0x18,
+        'p' => 0x19,
+        'a' => 0x1E,
+        's' => 0x1F,
+        'd' => 0x20,
+        'f' => 0x21,
+        'g' => 0x22,
+        'h' => 0x23,
+        'j' => 0x24,
+        'k' => 0x25,
+        'l' => 0x26,
+        'z' => 0x2C,
+        'x' => 0x2D,
+        'c' => 0x2E,
+        'v' => 0x2F,
+        'b' => 0x30,
+        'n' => 0x31,
+        'm' => 0x32,
+        ' ' => 0x39,
         _ => return None,
     })
 }
@@ -39,7 +62,10 @@ fn named(n: &str) -> Option<u32> {
 
 fn key(s: &mut Session, code: u32) -> DeskResult<()> {
     for down in [true, false] {
-        s.send(&Message::InputEvent(InputPayload::Key { scancode: code, down }))?;
+        s.send(&Message::InputEvent(InputPayload::Key {
+            scancode: code,
+            down,
+        }))?;
         std::thread::sleep(Duration::from_millis(40));
     }
     Ok(())
@@ -57,8 +83,11 @@ fn shot(s: &mut Session, path: &str) -> DeskResult<()> {
     s.send(&Message::RequestKeyframe)?;
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(6) {
-        if let Some(Message::VideoFrame { keyframe: true, data, .. }) =
-            s.recv_timeout(Duration::from_millis(20))?
+        if let Some(Message::VideoFrame {
+            keyframe: true,
+            data,
+            ..
+        }) = s.recv_timeout(Duration::from_millis(20))?
         {
             std::fs::write(path, &data)?;
             println!("shot {path} {} bytes", data.len());
@@ -73,7 +102,9 @@ fn main() -> DeskResult<()> {
     let (mut host, mut dir, mut steps) = (None, None, String::new());
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
-        let v = it.next().ok_or_else(|| DeskError::Config(format!("{flag} needs a value")))?;
+        let v = it
+            .next()
+            .ok_or_else(|| DeskError::Config(format!("{flag} needs a value")))?;
         match flag.as_str() {
             "--host" => host = Some(v),
             "--data-dir" => dir = Some(PathBuf::from(v)),
@@ -97,12 +128,22 @@ fn main() -> DeskResult<()> {
             "move" | "click" | "dblclick" => {
                 let (x, y) = arg.split_once(',').unwrap_or(("0", "0"));
                 let (x, y): (u16, u16) = (x.parse().unwrap_or(0), y.parse().unwrap_or(0));
-                s.send(&Message::InputEvent(InputPayload::Mouse { x, y, buttons: 0, wheel: 0 }))?;
+                s.send(&Message::InputEvent(InputPayload::Mouse {
+                    x,
+                    y,
+                    buttons: 0,
+                    wheel: 0,
+                }))?;
                 drain(&mut s, 150)?;
                 if cmd != "move" {
                     for _ in 0..if cmd == "dblclick" { 2 } else { 1 } {
                         for b in [1u8, 0] {
-                            s.send(&Message::InputEvent(InputPayload::Mouse { x, y, buttons: b, wheel: 0 }))?;
+                            s.send(&Message::InputEvent(InputPayload::Mouse {
+                                x,
+                                y,
+                                buttons: b,
+                                wheel: 0,
+                            }))?;
                             drain(&mut s, 60)?;
                         }
                     }

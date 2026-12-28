@@ -8,6 +8,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Slow-link proxy used by the link measurements.
+throttle = []
+
 [dependencies]
 desk-error = { workspace = true }
 desk-protocol = { workspace = true }

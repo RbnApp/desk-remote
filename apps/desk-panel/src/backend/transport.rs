@@ -587,6 +587,9 @@ fn spawn_reader(
                         inner.record(&device_id, Ok(ms));
                         sink(SessionEvent::Rtt { ms });
                     }
+                    // The PC probes the link behind its video frames; echoing lets it
+                    // match the picture quality to the speed of the line.
+                    Ok(Message::Ping { ts }) => live.send(&Message::Pong { ts }),
                     Ok(Message::Notice { kind }) => sink(SessionEvent::Notice {
                         kind: notice_code(kind),
                     }),

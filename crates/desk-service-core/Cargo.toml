@@ -45,4 +45,5 @@ windows = { version = "0.62", features = [
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 desk-logger = { workspace = true }
 desk-capture = { workspace = true }
+desk-transport = { workspace = true, features = ["throttle"] }
 tempfile = { workspace = true }

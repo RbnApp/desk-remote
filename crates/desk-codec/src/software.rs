@@ -16,7 +16,7 @@
 //! copy needs a separate H.264 patent review before release.
 //!
 //! ## Dependencies
-//! `openh264`, `scaler`, `settings`.
+//! `openh264`, `openh264-sys2` (runtime bitrate), `scaler`, `settings`.
 
 use crate::encoder::VideoEncoder;
 use crate::scaler::{create_target_texture, texture_size, GpuScaler};
@@ -26,6 +26,7 @@ use desk_error::{DeskError, DeskResult};
 use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType};
 use openh264::formats::{BgraSliceU8, YUVBuffer};
 use openh264::OpenH264API;
+use openh264_sys2::{SBitrateInfo, ENCODER_OPTION_BITRATE, SPATIAL_LAYER_ALL};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
@@ -47,11 +48,7 @@ pub struct SoftwareEncoder {
 
 impl SoftwareEncoder {
     pub fn new(device: &ID3D11Device, settings: EncoderSettings) -> DeskResult<Self> {
-        let config = EncoderConfig::new()
-            .bitrate(BitRate::from_bps(settings.bitrate_bps))
-            .max_frame_rate(FrameRate::from_hz(settings.fps as f32));
-        let encoder = Encoder::with_api_config(OpenH264API::from_source(), config)
-            .map_err(|e| DeskError::Codec(format!("openh264 init: {e}")))?;
+        let encoder = open_encoder(settings)?;
         let size = (settings.width, settings.height);
         let scaled = create_target_texture(device, size, DXGI_FORMAT_B8G8R8A8_UNORM)?;
         let staging = create_staging(device, size)?;
@@ -92,6 +89,14 @@ impl SoftwareEncoder {
         }
         Ok(())
     }
+}
+
+fn open_encoder(settings: EncoderSettings) -> DeskResult<Encoder> {
+    let config = EncoderConfig::new()
+        .bitrate(BitRate::from_bps(settings.bitrate_bps))
+        .max_frame_rate(FrameRate::from_hz(settings.fps as f32));
+    Encoder::with_api_config(OpenH264API::from_source(), config)
+        .map_err(|e| DeskError::Codec(format!("openh264 init: {e}")))
 }
 
 fn create_staging(device: &ID3D11Device, size: (u32, u32)) -> DeskResult<ID3D11Texture2D> {
@@ -165,6 +170,31 @@ impl VideoEncoder for SoftwareEncoder {
             keyframe,
             data,
         }])
+    }
+
+    fn set_bitrate(&mut self, bitrate_bps: u32) -> DeskResult<()> {
+        self.settings.bitrate_bps = bitrate_bps;
+        // OpenH264 starts on the first frame; until then a new configuration is enough.
+        if self.frames_since_key == 0 {
+            self.encoder = open_encoder(self.settings)?;
+            return Ok(());
+        }
+        let mut info = SBitrateInfo {
+            iLayer: SPATIAL_LAYER_ALL,
+            iBitrate: i32::try_from(bitrate_bps).unwrap_or(i32::MAX),
+        };
+        // SAFETY: the encoder is initialised and `info` outlives the call; the option only
+        // changes the rate-control target.
+        let code = unsafe {
+            self.encoder
+                .raw_api()
+                .set_option(ENCODER_OPTION_BITRATE, std::ptr::from_mut(&mut info).cast())
+        };
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(DeskError::Codec(format!("openh264 bitrate: error {code}")))
+        }
     }
 }
 

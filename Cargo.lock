@@ -854,6 +854,7 @@ dependencies = [
  "desk-error",
  "desk-logger",
  "openh264",
+ "openh264-sys2",
  "tracing",
  "windows",
 ]

@@ -5,6 +5,7 @@
 //! routing rules unit-testable.
 
 use crate::control::Control;
+use crate::link_rate::{LinkEstimator, Rate};
 use crate::transfer::TransferState;
 use desk_crypto::{DeviceIdentity, PairingManager, PAIRING_CODE_TTL};
 use desk_ipc::{
@@ -70,6 +71,7 @@ struct Viewer {
     peer_name: String,
     fingerprint: String,
     request_id: Option<String>,
+    link: Arc<Mutex<LinkEstimator>>,
 }
 
 #[derive(Default)]
@@ -87,6 +89,8 @@ struct State {
     pending_request: Option<ConsentRequest>,
     active_session: Option<ActiveSessionInfo>,
     next_req_id: u64,
+    /// Video rate last told to the media helper.
+    sent_rate: Rate,
 }
 
 impl State {
@@ -161,6 +165,17 @@ impl State {
         }
         dropped
     }
+}
+
+/// Tells a refused panel that the PC's user said no, so it does not reconnect by itself.
+fn refuse(tx: &SyncSender<Message>) {
+    let _ = tx.try_send(Message::Status {
+        online: false,
+        latency_ms: 0,
+    });
+    let _ = tx.try_send(Message::Notice {
+        kind: NoticeKind::DisconnectedByHost,
+    });
 }
 
 /// Shared service state: viewers, the helper link and pairing.
@@ -442,6 +457,7 @@ impl Hub {
                 peer_name,
                 fingerprint,
                 request_id: req_id,
+                link: Arc::default(),
             },
         );
         drop(st);
@@ -475,10 +491,7 @@ impl Hub {
                     drop_it = true;
                     if let Some(v) = st.viewers.get_mut(&viewer_id) {
                         v.consent = ViewerConsent::Rejected;
-                        let _ = v.tx.try_send(Message::Status {
-                            online: false,
-                            latency_ms: 0,
-                        });
+                        refuse(&v.tx);
                     }
                 }
             }
@@ -512,6 +525,11 @@ impl Hub {
                 return;
             }
             viewer.joined = true;
+            lock(&viewer.link).restart();
+            st.sent_rate = Rate::default();
+            let Some(viewer) = st.viewers.get(&id) else {
+                return;
+            };
             if let Some(cfg) = config {
                 let _ = viewer.tx.try_send(cfg);
             }
@@ -545,6 +563,7 @@ impl Hub {
                 Some(viewer) if viewer.joined => viewer.joined = false,
                 _ => return,
             }
+            st.sent_rate = Rate::default();
             (st.links(), st.joined_ids())
         };
         tracing::info!(viewer = id, "viewer left");
@@ -652,10 +671,7 @@ impl Hub {
                     if let Some(vid) = viewer_id {
                         if let Some(v) = st.viewers.get_mut(&vid) {
                             v.consent = ViewerConsent::Rejected;
-                            let _ = v.tx.try_send(Message::Status {
-                                online: false,
-                                latency_ms: 0,
-                            });
+                            refuse(&v.tx);
                         }
                         drop_vid = Some(vid);
                     }
@@ -901,6 +917,53 @@ impl Hub {
         lock(&self.state).joined_ids().len()
     }
 
+    /// Queues a message for one viewer (dropped when its queue is full).
+    pub(crate) fn send_to_viewer(&self, id: ViewerId, msg: Message) {
+        if let Some(v) = lock(&self.state).viewers.get(&id) {
+            let _ = v.tx.try_send(msg);
+        }
+    }
+
+    /// The link estimator of viewer `id`, shared with the thread that writes to it.
+    #[must_use]
+    pub(crate) fn viewer_link(&self, id: ViewerId) -> Option<Arc<Mutex<LinkEstimator>>> {
+        lock(&self.state)
+            .viewers
+            .get(&id)
+            .map(|v| Arc::clone(&v.link))
+    }
+
+    /// Tells the media helper how fast to encode when the slowest watching link changed.
+    pub(crate) fn update_rate(&self) {
+        let now = std::time::Instant::now();
+        let (rate, helper) = {
+            let mut st = lock(&self.state);
+            let rate = st
+                .viewers
+                .values()
+                .filter(|v| v.joined)
+                .fold(Rate::default(), |all, v| {
+                    all.strictest(lock(&v.link).rate(now))
+                });
+            // A hold is repeated: the helper lets it expire on its own.
+            if rate == st.sent_rate && !rate.hold {
+                return;
+            }
+            if rate.bitrate_bps != st.sent_rate.bitrate_bps || rate.fps != st.sent_rate.fps {
+                tracing::debug!(bitrate_bps = rate.bitrate_bps, fps = rate.fps, "video rate");
+            }
+            st.sent_rate = rate;
+            (rate, st.media())
+        };
+        if let Some(conn) = helper {
+            let _ = conn.send(&IpcMessage::VideoRate {
+                bitrate_bps: rate.bitrate_bps,
+                fps: rate.fps,
+                hold: rate.hold,
+            });
+        }
+    }
+
     // ---- helper link ----
 
     /// A helper connected: replay the viewer state it missed (helper restarts keep viewers).
@@ -1050,6 +1113,7 @@ impl Hub {
                         let _ = conn.send(&IpcMessage::Wire(Message::RequestKeyframe));
                     }
                 }
+                self.update_rate();
             }
             IpcMessage::Wire(wire @ (Message::CursorShape { .. } | Message::CursorPos { .. })) => {
                 // Lossy on purpose: a slow viewer skips cursor updates instead of asking for a

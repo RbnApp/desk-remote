@@ -49,6 +49,8 @@ pub struct DemoBackend {
     /// Live sessions by PC id (several PCs can be open at once).
     live: Mutex<HashMap<String, LiveDemo>>,
     fail_with: Mutex<Option<PairError>>,
+    /// Until then every PC is unreachable and listed as offline.
+    outage_until: Mutex<Option<Instant>>,
 }
 
 /// Control handles and sink of one running demo stream.
@@ -74,7 +76,14 @@ impl DemoBackend {
             fail_connects: AtomicU32::new(0),
             live: Mutex::new(HashMap::new()),
             fail_with: Mutex::new(None),
+            outage_until: Mutex::new(None),
         }
+    }
+
+    fn down(&self) -> bool {
+        self.outage_until
+            .lock()
+            .is_ok_and(|until| until.is_some_and(|t| Instant::now() < t))
     }
 }
 
@@ -107,6 +116,11 @@ impl Backend for DemoBackend {
             warn: warn.map(str::to_string),
             latency_ms: (*status == PcStatus::Online).then_some(2),
         }));
+        if self.down() {
+            for row in &mut rows {
+                row.status = PcStatus::Offline;
+            }
+        }
         rows
     }
 
@@ -139,6 +153,9 @@ impl Backend for DemoBackend {
         let pc_id = pc.id.as_str();
         if let Some(error) = self.fail_with.lock().ok().and_then(|mut slot| slot.take()) {
             return Err(error);
+        }
+        if self.down() {
+            return Err(PairError::Network);
         }
         if self.fail_connects.load(Ordering::Relaxed) > 0 {
             self.fail_connects.fetch_sub(1, Ordering::Relaxed);
@@ -207,9 +224,13 @@ impl Backend for DemoBackend {
         }
     }
 
-    fn simulate_drop(&self) {
-        self.fail_connects
-            .store(FAILED_ATTEMPTS_AFTER_DROP, Ordering::Relaxed);
+    fn simulate_drop(&self, outage_secs: u32) {
+        if outage_secs == 0 {
+            self.fail_connects
+                .store(FAILED_ATTEMPTS_AFTER_DROP, Ordering::Relaxed);
+        } else if let Ok(mut until) = self.outage_until.lock() {
+            *until = Some(Instant::now() + Duration::from_secs(outage_secs.into()));
+        }
         if let Ok(live) = self.live.lock() {
             for entry in live.values() {
                 entry.flags.stop.store(true, Ordering::Relaxed);

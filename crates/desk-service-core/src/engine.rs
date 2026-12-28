@@ -1,19 +1,21 @@
 //! Network side: accepts viewer connections, authenticates them and bridges them to the hub.
 
-use crate::hub::Hub;
+use crate::hub::{Hub, ViewerId};
+use crate::link_rate::LinkEstimator;
+use crate::outbox::Outbox;
 use desk_error::DeskResult;
 use desk_protocol::Message;
-use desk_transport::{Listener, Session};
+use desk_transport::{Listener, Session, SessionWriter};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::TryRecvError;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// How long a fresh connection may stay silent before it is treated as a viewer.
 const FIRST_MESSAGE_WAIT: Duration = Duration::from_millis(500);
-/// Read slice while a viewer is watching (keeps input latency low).
+/// How often the writer of a watching viewer checks for the end of the connection.
 const WATCH_SLICE: Duration = Duration::from_millis(5);
-/// Read slice while a viewer is connected but not watching.
+/// The same while a viewer is connected but not watching.
 const IDLE_SLICE: Duration = Duration::from_millis(100);
 
 /// Most connections that may sit in the (unauthenticated) handshake at the same time.
@@ -143,55 +145,160 @@ fn serve_viewer(
     if let Some(req) = hub.pending_request() {
         hub.spawn_consent_timeout(req.request_id, id);
     }
-    let result = bridge(&mut session, hub, stop, id, &rx, first);
+    let result = bridge(session, hub, stop, id, rx, first);
     hub.remove_viewer(id);
     hub.peer_link_closed(&device_id);
     result
 }
 
-fn bridge(
-    session: &mut Session,
-    hub: &Arc<Hub>,
-    stop: &Arc<AtomicBool>,
-    id: u64,
-    rx: &std::sync::mpsc::Receiver<Message>,
-    first: Option<Message>,
-) -> DeskResult<()> {
-    let mut watching = false;
-    let mut next = first;
-    while !stop.load(Ordering::SeqCst) {
-        loop {
-            match rx.try_recv() {
-                Ok(out) => session.send(&out)?,
-                Err(TryRecvError::Empty) => break,
-                // The hub dropped this viewer ("disconnect all"): the queue is flushed.
-                Err(TryRecvError::Disconnected) => return Ok(()),
-            }
-        }
-        let slice = if watching { WATCH_SLICE } else { IDLE_SLICE };
-        let msg = match next.take() {
-            Some(m) => m,
-            None => match session.recv_timeout(slice)? {
-                Some(m) => m,
-                None => continue,
-            },
-        };
+/// What the reading side of a viewer connection needs.
+struct Inbound {
+    hub: Arc<Hub>,
+    id: ViewerId,
+    link: Arc<Mutex<LinkEstimator>>,
+    watching: AtomicBool,
+    /// Set by whichever side notices the end first.
+    gone: AtomicBool,
+}
+
+impl Inbound {
+    fn handle(&self, msg: Message) {
         match msg {
             Message::ViewerJoin => {
-                watching = true;
-                hub.viewer_join(id);
+                self.watching.store(true, Ordering::SeqCst);
+                self.hub.viewer_join(self.id);
             }
             Message::ViewerLeave => {
-                watching = false;
-                hub.viewer_leave(id);
+                self.watching.store(false, Ordering::SeqCst);
+                self.hub.viewer_leave(self.id);
             }
-            Message::Ping { ts } => session.send(&Message::Pong { ts })?,
-
+            Message::Ping { ts } => self.hub.send_to_viewer(self.id, Message::Pong { ts }),
+            // The echo of a probe sent behind a video frame.
+            Message::Pong { ts } => {
+                if let Ok(mut link) = self.link.lock() {
+                    link.on_echo(Instant::now(), ts);
+                }
+                self.hub.update_rate();
+            }
             m @ (Message::InputEvent(_) | Message::RequestKeyframe) => {
-                hub.forward_from_viewer(id, m)
+                self.hub.forward_from_viewer(self.id, m)
             }
             _ => {}
         }
+    }
+}
+
+/// Reads and writes on separate threads, so input never waits for video to be sent.
+fn bridge(
+    session: Session,
+    hub: &Arc<Hub>,
+    stop: &Arc<AtomicBool>,
+    id: ViewerId,
+    rx: Receiver<Message>,
+    first: Option<Message>,
+) -> DeskResult<()> {
+    let Some(link) = hub.viewer_link(id) else {
+        return Ok(());
+    };
+    let inbound = Arc::new(Inbound {
+        hub: Arc::clone(hub),
+        id,
+        link,
+        watching: AtomicBool::new(false),
+        gone: AtomicBool::new(false),
+    });
+    let (mut reader, mut writer) = session.split()?;
+    if let Some(msg) = first {
+        inbound.handle(msg);
+    }
+    let shared = Arc::clone(&inbound);
+    std::thread::Builder::new()
+        .name("desk-viewer-read".to_string())
+        .spawn(move || {
+            while !shared.gone.load(Ordering::SeqCst) {
+                match reader.recv() {
+                    Ok(msg) if !shared.gone.load(Ordering::SeqCst) => shared.handle(msg),
+                    Ok(_) => break,
+                    Err(e) => {
+                        tracing::debug!(error = %e, "viewer read ended");
+                        break;
+                    }
+                }
+            }
+            shared.gone.store(true, Ordering::SeqCst);
+        })
+        .map_err(desk_error::DeskError::Io)?;
+    let result = write_loop(&mut writer, stop, &inbound, &rx);
+    inbound.gone.store(true, Ordering::SeqCst);
+    writer.shutdown();
+    result
+}
+
+fn write_loop(
+    writer: &mut SessionWriter,
+    stop: &AtomicBool,
+    inbound: &Inbound,
+    rx: &Receiver<Message>,
+) -> DeskResult<()> {
+    // A probe on the still empty link: the delay every later one is compared with.
+    if let Some(ts) = inbound
+        .link
+        .lock()
+        .ok()
+        .map(|mut l| l.on_sent(Instant::now(), 0))
+    {
+        writer.send(&Message::Ping { ts })?;
+    }
+    let mut outbox = Outbox::default();
+    let queue = |outbox: &mut Outbox, msg| {
+        if outbox.push(msg) {
+            inbound
+                .hub
+                .forward_from_viewer(inbound.id, Message::RequestKeyframe);
+        }
+    };
+    while !stop.load(Ordering::SeqCst) && !inbound.gone.load(Ordering::SeqCst) {
+        let slice = if inbound.watching.load(Ordering::SeqCst) {
+            WATCH_SLICE
+        } else {
+            IDLE_SLICE
+        };
+        let mut closed = false;
+        match rx.recv_timeout(slice) {
+            Ok(msg) => queue(&mut outbox, msg),
+            Err(RecvTimeoutError::Timeout) => {}
+            // The hub dropped this viewer ("disconnect all"): the queue is flushed.
+            Err(RecvTimeoutError::Disconnected) => closed = true,
+        }
+        loop {
+            while let Ok(msg) = rx.try_recv() {
+                queue(&mut outbox, msg);
+            }
+            let Some(msg) = outbox.pop() else {
+                break;
+            };
+            write(writer, inbound, &msg)?;
+        }
+        if closed {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Sends one message; a video frame is followed by a probe that measures the link.
+fn write(writer: &mut SessionWriter, inbound: &Inbound, msg: &Message) -> DeskResult<()> {
+    let probe = match msg {
+        Message::VideoFrame { data, .. } => inbound
+            .link
+            .lock()
+            .ok()
+            .map(|mut link| link.on_sent(Instant::now(), data.len())),
+        _ => None,
+    };
+    writer.send(msg)?;
+    if let Some(ts) = probe {
+        writer.send(&Message::Ping { ts })?;
     }
     Ok(())
 }
@@ -202,7 +309,6 @@ mod tests {
     use super::*;
     use desk_crypto::{DeviceIdentity, PairingManager, TrustStore};
     use desk_transport::{connect, PeerTarget};
-    use std::time::Instant;
 
     struct Rig {
         hub: Arc<Hub>,

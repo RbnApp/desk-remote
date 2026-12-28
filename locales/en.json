@@ -242,10 +242,13 @@
     },
     "lost": {
       "title": "Connection lost",
-      "body": "{name} isn't responding. Reconnecting ({n}/{max})…",
+      "body": "{name} isn't responding. Reconnecting on its own.",
+      "next": "Next attempt in {s} s",
+      "dialing": "Connecting now…",
+      "give_up": "Give up",
       "retry": "Retry now",
       "fail_title": "Couldn't connect",
-      "fail_body": "{name} didn't respond after {max} attempts. The PC may be off or disconnected from the network.",
+      "fail_body": "{name} did not come back in {min} minutes. The PC may be off or disconnected from the network.",
       "unpaired_title": "PC refused the connection",
       "unpaired_body": "{name} no longer trusts this panel, or its key changed. Pair it again with a new code on the PC."
     },

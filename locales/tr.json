@@ -242,10 +242,13 @@
     },
     "lost": {
       "title": "Bağlantı koptu",
-      "body": "{name} yanıt vermiyor. Yeniden bağlanılıyor ({n}/{max})…",
+      "body": "{name} yanıt vermiyor. Kendiliğinden yeniden bağlanılacak.",
+      "next": "Sıradaki deneme {s} sn sonra",
+      "dialing": "Şimdi deneniyor…",
+      "give_up": "Vazgeç",
       "retry": "Şimdi dene",
       "fail_title": "Bağlanılamadı",
-      "fail_body": "{name} {max} denemede de yanıt vermedi. PC kapalı ya da ağdan kopmuş olabilir.",
+      "fail_body": "{name} {min} dakika boyunca geri gelmedi. PC kapalı ya da ağdan kopmuş olabilir.",
       "unpaired_title": "PC bağlantıyı reddetti",
       "unpaired_body": "{name} bu paneli artık tanımıyor ya da anahtarı değişti. PC'de yeni kodla yeniden eşleştir."
     },

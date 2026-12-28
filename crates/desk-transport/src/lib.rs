@@ -12,6 +12,8 @@ pub mod panel_tailnet;
 pub mod session;
 pub mod split;
 pub mod tailscale;
+#[cfg(feature = "throttle")]
+mod throttle;
 
 pub use discovery::{DiscoveredPeer, LanAnnouncer, LanBrowser, SERVICE_TYPE};
 pub use listener::{Listener, MAX_LIVE_CONNECTIONS};
@@ -22,6 +24,8 @@ pub use panel_tailnet::{
 pub use session::{sanitize_peer_name, Session};
 pub use split::{SessionReader, SessionWriter};
 pub use tailscale::{helper_online, TailscalePeer};
+#[cfg(feature = "throttle")]
+pub use throttle::SlowLink;
 
 use desk_error::{DeskError, DeskResult};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};

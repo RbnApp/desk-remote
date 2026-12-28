@@ -182,3 +182,19 @@ File transfer (row 13) is one rule set for every receiver: the panel's own host 
   - Hex, `rgb()` or named-color literals in UI sources (enforced by the Hardcoded Color Gate in [gates.md](gates.md)).
   - Reading `themes.json` directly, or keeping a second copy of any token value.
   - Storing the palette/mode selection anywhere except `desk-config`.
+
+---
+
+## 4. Session behaviour on a bad line
+
+### 4.1. Adaptive quality (agent side, no protocol change)
+- The host sends a `Ping` carrying a probe id right behind each video frame; the panel answers every `Ping` with a `Pong`. The echo tells how long the frame waited and how fast the line delivered it (`crates/desk-service-core/src/link_rate.rs`).
+- A growing queue lowers the bitrate to 80% of the measured delivery, then the frame rate; while too much is unconfirmed, capture is held. The target rises again in small steps once the queue is gone, more slowly near the last ceiling.
+- With several viewers of one screen the strictest rate wins. The hub tells the session helper with `IpcMessage::VideoRate`; `desk-codec` applies it to the running hardware or software encoder.
+- The host writer sends everything that is not video first and drops video that a later keyframe or configuration made stale (`outbox.rs`).
+- A panel that does not answer probes gets the unadapted stream.
+- Measure it with `cargo test -p desk-service-core --release --test link_quality -- --ignored --nocapture` (an in-process proxy limits the line; no network setting of the PC is touched).
+
+### 4.2. Reconnection (panel)
+- `apps/desk-panel/ui/js/reconnect.js` owns the schedule (1, 2, 4, 8, then every 10 s, for 10 minutes) and the failures that end it. It retries a whole session through the existing `viewer_connect` command; it opens no sockets.
+

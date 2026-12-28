@@ -8,9 +8,10 @@ import { VideoPipeline, parseFrame } from "./decoder.js";
 import { RemoteCursor } from "./cursor.js";
 import { attachInput } from "./input.js";
 import { loadPcs } from "./list.js";
+import { Outage, RETRY_WINDOW_MIN } from "./reconnect.js";
 
-const MAX_RETRY = 5;
-const RETRY_DELAY_MS = 2200;
+/** While lost: how often the countdown repaints and the PC list is asked about this PC. */
+const LOST_TICK_MS = 1000;
 const HIDE_DELAY_MS = 3000;
 const IDLE_POLL_MS = 1000;
 const LATENCY_GOOD_MS = 80;
@@ -52,11 +53,16 @@ class Viewer {
     this.rtt = 0;
     this.decodeMs = 0;
     this.hardware = null;
-    this.retry = 1;
+    // Set from the drop until the picture is back.
+    this.outage = null;
+    this.dialing = false;
+    this.nextAt = 0;
+    this.seenOnline = true;
     this.reason = "";
     this.token = 0;
     this.pipeline = null;
     this.retryTimer = 0;
+    this.lostTimer = 0;
     this.hideTimer = 0;
     this.chain = Promise.resolve();
     this.idleWarned = false;
@@ -132,7 +138,7 @@ class Viewer {
       case "connecting":
         return overlayCard("load", ic("arc", "spin"), t("view.connecting.title", { name }), t("view.connecting.body"), "");
       case "lost":
-        return overlayCard("bad", ic("wifi-off"), t("view.lost.title"), t("view.lost.body", { name, n: this.retry, max: MAX_RETRY }), retry + back);
+        return overlayCard("bad", ic("wifi-off"), t("view.lost.title"), `${t("view.lost.body", { name })}<br><span data-next>${this.nextText()}</span>`, `${retry}<button class="btn" data-act="disconnect">${t("view.lost.give_up")}</button>`);
       case "ended":
         return overlayCard("bad", ic("power"), t("view.ended.title", { name }), t("view.ended.body"), back);
       case "idle":
@@ -141,7 +147,7 @@ class Viewer {
         if (this.reason === "denied") return overlayCard("bad", ic("x"), t("view.denied.title", { name }), t("view.denied.body"), retry + back);
         if (this.reason === "no_answer") return overlayCard("bad", ic("clock"), t("view.noanswer.title", { name }), t("view.noanswer.body"), retry + back);
         if (this.reason === "unpaired") return overlayCard("bad", ic("alert"), t("view.lost.unpaired_title"), t("view.lost.unpaired_body", { name }), back);
-        return overlayCard("bad", ic("alert"), t("view.lost.fail_title"), t("view.lost.fail_body", { name, max: MAX_RETRY }), retry + back);
+        return overlayCard("bad", ic("alert"), t("view.lost.fail_title"), t("view.lost.fail_body", { name, min: RETRY_WINDOW_MIN }), retry + back);
       case "unsupported":
         return overlayCard("bad", ic("alert"), t("view.unsupported.title"), t("view.unsupported.body"), back);
       default:
@@ -223,7 +229,7 @@ class Viewer {
   closeIdle() {
     this.showIdleWarning(null);
     this.token += 1;
-    clearTimeout(this.retryTimer);
+    this.stopRetrying();
     this.releaseKeys();
     this.pipeline?.close();
     this.pipeline = null;
@@ -252,7 +258,7 @@ class Viewer {
       onFirstFrame: () => {
         this.screenUnavailable = false;
         this.phase = "live";
-        this.retry = 1;
+        this.stopRetrying();
         this.paint();
       },
       onNeedKeyframe: () => this.requestKeyframe(),
@@ -294,7 +300,7 @@ class Viewer {
         this.onHostNotice(message.kind);
         break;
       case "closed":
-        if (this.phase === "live" || this.phase === "connecting") this.enterLost();
+        if (this.phase === "live" || this.phase === "connecting" || this.phase === "lost") this.enterLost();
         break;
       default:
     }
@@ -318,7 +324,7 @@ class Viewer {
       toast(t("view.toast.host_viewonly_off"));
     } else if (kind === "disconnected_by_host") {
       this.token += 1;
-      clearTimeout(this.retryTimer);
+      this.stopRetrying();
       this.pipeline?.close();
       this.pipeline = null;
       this.phase = "ended";
@@ -335,53 +341,108 @@ class Viewer {
       this.chain = this.chain.then(() => this.handleMessage(message)).catch(() => {});
     };
     this.newPipeline();
-    this.phase = "connecting";
+    // The new session states its own rules; control the user had stays unless it says view only.
+    this.hostViewOnly = false;
+    if (!this.outage) this.phase = "connecting";
     this.paint();
     await invoke("viewer_connect", { pcId: this.pc.id, events: channel });
+    if (token !== this.token) return;
+    this.phase = this.phase === "lost" ? "connecting" : this.phase;
+    this.paint();
     // The tab may have been sent to the background while the link was still being set up.
     if (!this.active) invoke("viewer_set_active", { pcId: this.pc.id, active: false }).catch(() => {});
   }
 
   async attempt() {
     this.reason = "";
+    this.dialing = true;
+    const session = this.startSession();
+    const token = this.token;
     try {
-      await this.startSession();
+      await session;
     } catch (reason) {
+      if (token !== this.token) return;
       this.reason = typeof reason === "string" ? reason : "";
-      if (this.reason === "unpaired" || this.reason === "denied" || this.reason === "no_answer") {
-        this.token += 1;
-        this.phase = "failed";
-        this.paint();
-        return;
-      }
-      this.enterLost(this.retry);
+      const final = this.outage ? this.outage.isFinal(this.reason) : ["unpaired", "denied", "no_answer"].includes(this.reason);
+      if (final) this.fail();
+      else this.enterLost();
+    } finally {
+      this.dialing = false;
     }
   }
 
-  enterLost(retry = 1) {
+  fail() {
     this.token += 1;
-    this.pipeline?.close();
-    this.pipeline = null;
-    this.phase = "lost";
-    this.retry = retry;
+    this.stopRetrying();
+    this.phase = "failed";
     this.paint();
-    clearTimeout(this.retryTimer);
-    this.retryTimer = setTimeout(() => {
-      if (this.phase !== "lost") return;
-      if (this.retry >= MAX_RETRY) {
-        this.phase = "failed";
-        this.paint();
-        return;
-      }
-      this.retry += 1;
-      this.paint();
-      this.attempt();
-    }, RETRY_DELAY_MS);
   }
 
-  retryNow() {
+  /** The link is gone: wait, try again, and keep doing so for as long as a PC restart takes. */
+  enterLost() {
+    this.token += 1;
+    this.releaseKeys();
+    this.pipeline?.close();
+    this.pipeline = null;
+    this.outage ??= new Outage();
     clearTimeout(this.retryTimer);
-    this.retry = 1;
+    const delay = this.outage.nextDelay();
+    if (delay === null) {
+      this.reason = "";
+      this.fail();
+      return;
+    }
+    this.phase = "lost";
+    this.dialing = false;
+    this.nextAt = Date.now() + delay;
+    this.retryTimer = setTimeout(() => this.attempt(), delay);
+    if (!this.lostTimer) {
+      this.seenOnline = true;
+      this.lostTimer = setInterval(() => this.watchLost(), LOST_TICK_MS);
+    }
+    this.paint();
+  }
+
+  nextText() {
+    const secs = Math.ceil((this.nextAt - Date.now()) / 1000);
+    return this.dialing || secs <= 0 ? t("view.lost.dialing") : t("view.lost.next", { s: secs });
+  }
+
+  /** Counts down, and dials at once when the PC list sees the PC come back. */
+  async watchLost() {
+    if (this.phase !== "lost") return;
+    const line = this.el.querySelector("[data-next]");
+    if (line) line.textContent = this.nextText();
+    const pcs = await invoke("list_pcs").catch(() => null);
+    const status = pcs?.find((p) => p.id === this.pc.id)?.status;
+    if (!status || this.phase !== "lost") return;
+    const online = status === "online" || status === "warning";
+    const back = online && !this.seenOnline;
+    this.seenOnline = online;
+    if (back) this.dialNow();
+  }
+
+  dialNow() {
+    if (this.dialing) return;
+    clearTimeout(this.retryTimer);
+    this.nextAt = Date.now();
+    this.attempt();
+  }
+
+  stopRetrying() {
+    clearTimeout(this.retryTimer);
+    clearInterval(this.lostTimer);
+    this.lostTimer = 0;
+    this.outage = null;
+  }
+
+  /** "Try now" while lost; a fresh start from the other end states. */
+  retryNow() {
+    if (this.phase === "lost") {
+      this.dialNow();
+      return;
+    }
+    this.stopRetrying();
     this.attempt();
   }
 
@@ -402,7 +463,7 @@ class Viewer {
   /** Ends this connection and frees its decoder and timers. */
   async dispose() {
     this.token += 1;
-    clearTimeout(this.retryTimer);
+    this.stopRetrying();
     clearTimeout(this.hideTimer);
     clearInterval(this.idleTimer);
     this.releaseKeys();

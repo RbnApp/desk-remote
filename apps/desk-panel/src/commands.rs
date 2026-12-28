@@ -448,8 +448,8 @@ pub async fn tailscale_disconnect() -> Result<(), String> {
 
 /// Test hook of the demo backend; a no-op elsewhere.
 #[tauri::command]
-pub fn demo_drop(state: State<'_, AppState>) {
-    state.backend.simulate_drop();
+pub fn demo_drop(state: State<'_, AppState>, seconds: Option<u32>) {
+    state.backend.simulate_drop(seconds.unwrap_or(0));
 }
 
 // ----------------- Incoming Connections (AnyDesk style) -----------------

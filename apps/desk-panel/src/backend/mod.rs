@@ -200,7 +200,7 @@ pub trait Backend: Send + Sync {
         false
     }
     /// Test hook: break the active link and make the next connects fail.
-    fn simulate_drop(&self) {}
+    fn simulate_drop(&self, _outage_secs: u32) {}
     /// Test hook: push a host notice (`kind` as in [`SessionEvent::Notice`]) to the live session.
     fn simulate_notice(&self, _kind: &str) {}
     /// Test hook: push a status update to the live session.

@@ -170,7 +170,7 @@ pub fn encoder_name_for_adapter(luid: u64) -> DeskResult<Option<String>> {
         .map(friendly_name))
 }
 
-fn set_codec_value(api: &ICodecAPI, key: &GUID, value: u32) {
+fn set_codec_value(api: &ICodecAPI, key: &GUID, value: u32) -> windows::core::Result<()> {
     let mut variant = VARIANT::default();
     // SAFETY: writing the VT_UI4 payload of a freshly default-initialised VARIANT; the
     // VARIANT is plain data for this type and is not cleared with VariantClear.
@@ -178,7 +178,7 @@ fn set_codec_value(api: &ICodecAPI, key: &GUID, value: u32) {
         let inner = &mut variant.Anonymous.Anonymous;
         inner.vt = VT_UI4;
         inner.Anonymous.ulVal = value;
-        let _ = api.SetValue(key, &variant);
+        api.SetValue(key, &variant)
     }
 }
 
@@ -302,11 +302,12 @@ impl HardwareEncoder {
 
             let codec_api = transform.cast::<ICodecAPI>().ok();
             if let Some(api) = &codec_api {
-                set_codec_value(api, &CODECAPI_AVEncCommonRateControlMode, 0); // CBR
-                set_codec_value(api, &CODECAPI_AVEncCommonMeanBitRate, settings.bitrate_bps);
-                set_codec_value(api, &CODECAPI_AVEncMPVGOPSize, settings.gop_frames);
-                set_codec_value(api, &CODECAPI_AVEncCommonLowLatency, 1);
-                set_codec_value(api, &CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+                let _ = set_codec_value(api, &CODECAPI_AVEncCommonRateControlMode, 0); // CBR
+                let _ =
+                    set_codec_value(api, &CODECAPI_AVEncCommonMeanBitRate, settings.bitrate_bps);
+                let _ = set_codec_value(api, &CODECAPI_AVEncMPVGOPSize, settings.gop_frames);
+                let _ = set_codec_value(api, &CODECAPI_AVEncCommonLowLatency, 1);
+                let _ = set_codec_value(api, &CODECAPI_AVEncMPVDefaultBPictureCount, 0);
             }
 
             let stream_info = transform
@@ -526,9 +527,18 @@ impl VideoEncoder for HardwareEncoder {
         };
         if force_keyframe {
             if let Some(api) = &self.codec_api {
-                set_codec_value(api, &CODECAPI_AVEncVideoForceKeyFrame, 1);
+                let _ = set_codec_value(api, &CODECAPI_AVEncVideoForceKeyFrame, 1);
             }
         }
         self.drive(&sample)
+    }
+
+    fn set_bitrate(&mut self, bitrate_bps: u32) -> DeskResult<()> {
+        let api = self
+            .codec_api
+            .as_ref()
+            .ok_or_else(|| DeskError::Codec("encoder has no ICodecAPI".to_string()))?;
+        set_codec_value(api, &CODECAPI_AVEncCommonMeanBitRate, bitrate_bps)
+            .context(DeskError::Codec, "SetValue(MeanBitRate)")
     }
 }

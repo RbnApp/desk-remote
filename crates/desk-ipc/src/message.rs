@@ -58,6 +58,13 @@ pub enum IpcMessage {
     ChangeSetting(SettingChange),
     /// Service -> helper: exit cleanly.
     Shutdown,
+    /// Service -> helper: how fast to encode for the slowest watching link. `0` = no cap;
+    /// `hold` pauses new frames while earlier ones are still on their way.
+    VideoRate {
+        bitrate_bps: u32,
+        fps: u32,
+        hold: bool,
+    },
 }
 
 /// One value of the Settings window (see [`IpcMessage::ChangeSetting`]).
@@ -120,6 +127,7 @@ impl IpcMessage {
             Self::UpdateResult { .. } => "UpdateResult",
             Self::ChangeSetting(_) => "ChangeSetting",
             Self::Shutdown => "Shutdown",
+            Self::VideoRate { .. } => "VideoRate",
         }
     }
 }
@@ -209,6 +217,11 @@ mod tests {
             },
             IpcMessage::SetViewOnly { enabled: true },
             IpcMessage::Shutdown,
+            IpcMessage::VideoRate {
+                bitrate_bps: 800_000,
+                fps: 15,
+                hold: true,
+            },
         ];
         for original in messages {
             let frame = FrameCodec::encode_value(&original)?;
