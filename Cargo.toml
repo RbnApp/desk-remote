@@ -14,6 +14,7 @@ members = [
     "crates/desk-crypto",
     "crates/desk-ipc",
     "crates/desk-transfer",
+    "crates/desk-clipboard",
     "crates/desk-update",
     "crates/desk-service-core",
     "crates/desk-capture",
@@ -59,6 +60,7 @@ desk-service-core = { path = "crates/desk-service-core", version = "0.1.2" }
 desk-capture = { path = "crates/desk-capture", version = "0.1.2" }
 desk-codec = { path = "crates/desk-codec", version = "0.1.2" }
 desk-input = { path = "crates/desk-input", version = "0.1.2" }
+desk-clipboard = { path = "crates/desk-clipboard", version = "0.1.2" }
 
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }

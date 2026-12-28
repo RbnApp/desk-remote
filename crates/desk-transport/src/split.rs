@@ -8,7 +8,7 @@
 use crate::session::{seal_message, Session};
 use desk_crypto::NoiseTransport;
 use desk_error::{DeskError, DeskResult};
-use desk_protocol::Message;
+use desk_protocol::{Capabilities, Message};
 use std::io::Write;
 use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -31,6 +31,7 @@ pub struct SessionReader {
 pub struct SessionWriter {
     stream: TcpStream,
     shared: SharedTransport,
+    peer_capabilities: Capabilities,
 }
 
 impl Session {
@@ -42,12 +43,17 @@ impl Session {
             .ok_or_else(|| DeskError::Transport("session is not authenticated".to_string()))?;
         let shared = Arc::new(Mutex::new(transport));
         let stream = self.stream.try_clone().map_err(DeskError::Io)?;
+        let peer_capabilities = self.peer_capabilities;
         Ok((
             SessionReader {
                 raw: self,
                 shared: Arc::clone(&shared),
             },
-            SessionWriter { stream, shared },
+            SessionWriter {
+                stream,
+                shared,
+                peer_capabilities,
+            },
         ))
     }
 }
@@ -69,10 +75,20 @@ impl SessionReader {
 
 impl SessionWriter {
     /// Sends one message; call from a single thread at a time so nonces follow wire order.
+    /// A message the peer cannot understand is dropped (see [`Capabilities`]).
     pub fn send(&mut self, msg: &Message) -> DeskResult<()> {
+        if !self.peer_capabilities.allows(msg) {
+            return Ok(());
+        }
         let wire = seal_message(&mut lock(&self.shared), msg)?;
         self.stream.write_all(&wire).map_err(DeskError::Io)?;
         self.stream.flush().map_err(DeskError::Io)
+    }
+
+    /// Optional features of the peer.
+    #[must_use]
+    pub fn peer_capabilities(&self) -> Capabilities {
+        self.peer_capabilities
     }
 
     /// Closes the connection in both directions, which also ends a blocked reader.

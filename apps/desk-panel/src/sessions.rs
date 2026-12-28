@@ -119,6 +119,14 @@ impl Sessions {
         true
     }
 
+    /// Turns clipboard sharing of `pc_id` on or off.
+    pub fn set_clipboard(&self, pc_id: &str, on: bool) {
+        let session = lock(&self.map).get(pc_id).map(|e| Arc::clone(&e.session));
+        if let Some(session) = session {
+            session.set_clipboard(on);
+        }
+    }
+
     /// Open sessions ordered by PC id.
     pub fn list(&self) -> Vec<SessionInfo> {
         let mut rows: Vec<SessionInfo> = lock(&self.map)
@@ -160,6 +168,8 @@ mod tests {
         fn request_keyframe(&self) {
             lock(&self.log.0).push(format!("{}:key", self.name));
         }
+        fn set_clipboard(&self, _on: bool) {}
+
         fn set_active(&self, active: bool) {
             lock(&self.log.0).push(format!("{}:active={active}", self.name));
         }

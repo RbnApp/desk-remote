@@ -56,6 +56,8 @@ pub struct AgentSettings {
     pub latest_version: String,
     /// When the last update check finished, seconds since the Unix epoch (`0` = none yet).
     pub last_update_check: u64,
+    /// Panels may exchange copied text with this PC.
+    pub shared_clipboard: bool,
 }
 
 impl Default for AgentSettings {
@@ -69,6 +71,7 @@ impl Default for AgentSettings {
             service_start: ServiceStart::Automatic,
             latest_version: String::new(),
             last_update_check: 0,
+            shared_clipboard: true,
         }
     }
 }

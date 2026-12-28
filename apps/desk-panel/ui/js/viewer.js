@@ -66,6 +66,7 @@ class Viewer {
     this.hideTimer = 0;
     this.chain = Promise.resolve();
     this.idleWarned = false;
+    this.clipboardOn = false;
     this.el = this.buildPane();
     this.canvas = this.el.querySelector("canvas");
     this.cursor = new RemoteCursor(this.el.querySelector(".screen"), this.canvas);
@@ -92,6 +93,15 @@ class Viewer {
     // Capture phase: the pane becomes the focused side before the canvas handles the click.
     el.addEventListener("pointerdown", () => setFocus(this.pc.id), true);
     return el;
+  }
+
+  /** Copied text is shared with one PC only: the focused tab, on screen, with control on. */
+  syncClipboard() {
+    const on = !!S.settings.shared_clipboard && this.active && this.control && !this.hostViewOnly
+      && this.phase === "live" && workspace.focus === this.pc.id;
+    if (on === this.clipboardOn) return;
+    this.clipboardOn = on;
+    invoke("viewer_set_clipboard", { pcId: this.pc.id, on }).catch(() => {});
   }
 
   get latencyMs() {
@@ -160,6 +170,7 @@ class Viewer {
     this.el.querySelector(".overlay-host").innerHTML = this.overlay();
     this.el.querySelector(".screen").className = `screen ${this.control ? "control" : "viewonly"}`;
     this.armHide();
+    this.syncClipboard();
     hooks.change();
   }
 
@@ -250,6 +261,7 @@ class Viewer {
     invoke("viewer_set_active", { pcId: this.pc.id, active: on }).catch(() => {});
     if (on) this.requestKeyframe();
     else this.releaseKeys();
+    this.syncClipboard();
   }
 
   newPipeline() {
@@ -322,6 +334,8 @@ class Viewer {
       this.hostViewOnly = false;
       this.paint();
       toast(t("view.toast.host_viewonly_off"));
+    } else if (kind === "clipboard_too_large" || kind === "clipboard_too_large_remote") {
+      toast(t(`view.toast.${kind}`));
     } else if (kind === "disconnected_by_host") {
       this.token += 1;
       this.stopRetrying();
@@ -343,11 +357,14 @@ class Viewer {
     this.newPipeline();
     // The new session states its own rules; control the user had stays unless it says view only.
     this.hostViewOnly = false;
+    this.clipboardOn = false; // a new link starts without sharing
     if (!this.outage) this.phase = "connecting";
     this.paint();
     await invoke("viewer_connect", { pcId: this.pc.id, events: channel });
     if (token !== this.token) return;
     this.phase = this.phase === "lost" ? "connecting" : this.phase;
+    // The backend only knows the session from here on; tell it again whether to share.
+    this.clipboardOn = false;
     this.paint();
     // The tab may have been sent to the background while the link was still being set up.
     if (!this.active) invoke("viewer_set_active", { pcId: this.pc.id, active: false }).catch(() => {});
@@ -484,7 +501,10 @@ export function createViewer(pc) {
 // ---------- workspace: which viewers are shown ----------
 
 const markFocus = () => {
-  for (const v of viewers.values()) v.el.classList.toggle("focused", workspace.split && v.pc.id === workspace.focus);
+  for (const v of viewers.values()) {
+    v.el.classList.toggle("focused", workspace.split && v.pc.id === workspace.focus);
+    v.syncClipboard();
+  }
 };
 
 export function setFocus(pcId) {

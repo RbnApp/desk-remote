@@ -79,6 +79,7 @@ pub enum SettingChange {
     MaxUploadMb(u32),
     /// Windows service start type; the service refuses it outside service mode.
     ServiceStart(ServiceStart),
+    SharedClipboard(bool),
 }
 
 /// What an update request led to (see [`IpcMessage::UpdateResult`]).
@@ -185,6 +186,7 @@ mod tests {
                     service_start: ServiceStart::Manual,
                     latest_version: "0.1.3".to_string(),
                     last_update_check: 1_700_000_000,
+                    shared_clipboard: false,
                 },
             }),
             IpcMessage::ChangeSetting(SettingChange::DeviceName("Farm PC".to_string())),

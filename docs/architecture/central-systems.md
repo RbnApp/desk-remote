@@ -106,9 +106,21 @@ File transfer (row 13) is one rule set for every receiver: the panel's own host 
 - **Public API Principle**:
   - Defines the single source of truth for all wire protocol structures:
     - Control messages: Handshake, AuthChallenge, AuthResponse, Heartbeat.
-    - Remote control: MouseMove, MouseClick, KeyPress, KeyRelease, ClipboardSync.
+    - Remote control: MouseMove, MouseClick, KeyPress, KeyRelease, Clipboard.
     - Media metadata: VideoStreamHeader, FrameMeta, QualityUpdate.
   - Provides frame encoder/decoder (`FrameCodec`) with length-delimited framing and CRC/checksum integrity validation.
+- **Mixed releases (every new message type goes through this)**:
+  - A decoder rejects a variant it does not know, and the connection ends with it. New `Message` variants are appended at the end of the enum only.
+  - Each side announces what it understands as `Capabilities`, written after the `Hello` payload; older decoders ignore those bytes, and a `Hello` without them means "no optional features".
+  - To add a message: add a `Capability`, list it in `Capabilities::ours()` and map the variant in `required_capability`. `desk-transport` drops a message the peer cannot read, so callers never test versions.
+  - Fields are never added to an existing variant.
+
+### 3.6.1. Shared Clipboard (`crates/desk-clipboard`)
+- **Owner**: `crates/desk-clipboard` (system clipboard access, private-content markers, echo suppression).
+- **Public API Principle**: `ClipboardPort` (`SystemClipboard` on Windows), `Watcher` (`poll` yields a local copy once, `apply` writes the peer's text without echoing it), `write_text`.
+- **Rules**: text only, up to `CLIPBOARD_TEXT_MAX`; content that a password manager keeps out of history is not read; the text is never logged (direction and length only). The panel shares only for the focused tab with control on; the agent relays only while its setting is on, view-only is off and the desktop is unlocked.
+- **Strictly Forbidden Outside Owner**:
+  - Calling the Win32 clipboard API directly.
 - **Strictly Forbidden Outside Owner**:
   - Defining ad-hoc message structs in applications.
   - Manual byte-level bitmasking or slicing in transport consumers.

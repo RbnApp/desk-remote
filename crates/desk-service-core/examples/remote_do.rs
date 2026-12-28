@@ -4,6 +4,7 @@
 //! Usage: remote_do --host IP --data-dir D --steps "shot:E:/a.h264;click:32768,32768;key:win;text:game bar;wait:800"
 //! `D` must hold copies of `panel_identity.key` and `trusted_hosts.dat`.
 
+// A command line diagnostic tool: its output is the point.
 #![allow(clippy::print_stdout)]
 
 use desk_crypto::{DeviceIdentity, TrustStore};

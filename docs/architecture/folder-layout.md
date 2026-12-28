@@ -39,6 +39,7 @@ Desk-Remote/
 │   ├── desk-version/             # Build-time and runtime version contract (CENTRAL)
 │   ├── desk-exe-identity/        # Task Manager name + icon + version resource of every executable (CENTRAL, DAPP-121)
 │   ├── desk-transfer/            # File transfer: receiver (name rules, .partial, SHA) and sender (CENTRAL)
+│   ├── desk-clipboard/           # Text clipboard: read, write, private-content and echo rules (CENTRAL)
 │   ├── desk-service-core/        # Windows service dispatcher & process lifecycle (CENTRAL)
 │   ├── desk-capture/             # Screen capture engine (DXGI / WGC) (Phase 1 Wave 2)
 │   ├── desk-codec/               # Hardware & software video encoder/decoder (Phase 1 Wave 2)

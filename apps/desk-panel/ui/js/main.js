@@ -77,6 +77,10 @@ document.addEventListener("change", async (e) => {
     await saveSettings({ auto_update: checked });
     render();
     refocus("#autoUpdate");
+  } else if (id === "sharedClipboard") {
+    await saveSettings({ shared_clipboard: checked });
+    render();
+    refocus("#sharedClipboard");
   } else if (id === "incEnabled") {
     setIncomingEnabled(checked);
   } else if (e.target.dataset.ctl !== undefined) {

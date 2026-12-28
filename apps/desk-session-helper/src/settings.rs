@@ -38,6 +38,7 @@ const CHECK_NOW: u32 = 7;
 const UNATTENDED: u32 = 8;
 const VIEW_ONLY: u32 = 9;
 const UPLOAD: u32 = 10;
+const CLIPBOARD: u32 = 11;
 /// Remove buttons of the paired list are `PAIRED_BASE + index`.
 const PAIRED_BASE: u32 = 1000;
 
@@ -262,6 +263,13 @@ fn security(ui: &UiState, s: &AgentSettings, local: &Local) -> Vec<Item> {
             on: info.view_only,
             enabled: ui.service_online,
         },
+        Item::Toggle {
+            id: CLIPBOARD,
+            label: t("settings.shared_clipboard"),
+            hint: Some(t("settings.shared_clipboard_hint")),
+            on: s.shared_clipboard,
+            enabled: true,
+        },
         Item::Edit {
             id: UPLOAD,
             label: t("settings.upload_limit"),
@@ -381,6 +389,11 @@ fn on_button(id: u32) {
             let enabled = !ui.info.as_ref().is_some_and(|i| i.view_only);
             edit_info(|i| i.view_only = enabled);
             menu::send(&IpcMessage::SetViewOnly { enabled });
+        }
+        CLIPBOARD => {
+            let on = !settings.shared_clipboard;
+            edit_info(|i| i.settings.shared_clipboard = on);
+            change(SettingChange::SharedClipboard(on));
         }
         CHECK_NOW => {
             local().checking = true;

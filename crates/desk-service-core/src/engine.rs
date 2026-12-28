@@ -180,7 +180,7 @@ impl Inbound {
                 }
                 self.hub.update_rate();
             }
-            m @ (Message::InputEvent(_) | Message::RequestKeyframe) => {
+            m @ (Message::InputEvent(_) | Message::RequestKeyframe | Message::Clipboard(_)) => {
                 self.hub.forward_from_viewer(self.id, m)
             }
             _ => {}
@@ -308,6 +308,8 @@ fn write(writer: &mut SessionWriter, inbound: &Inbound, msg: &Message) -> DeskRe
 mod tests {
     use super::*;
     use desk_crypto::{DeviceIdentity, PairingManager, TrustStore};
+    use desk_ipc::IpcMessage;
+    use desk_protocol::ClipboardMessage;
     use desk_transport::{connect, PeerTarget};
 
     struct Rig {
@@ -393,6 +395,42 @@ mod tests {
             rig.pair_with(&code).is_ok(),
             "a freed slot must accept a new viewer"
         );
+        Ok(())
+    }
+
+    /// The reading thread of a real connection must hand clipboard messages to the hub; a
+    /// missing arm there compiles fine and silently ends the shared clipboard.
+    #[test]
+    fn clipboard_messages_of_a_real_connection_reach_the_hub() -> DeskResult<()> {
+        let rig = Rig::start(MAX_PENDING_HANDSHAKES)?;
+        let (service_end, helper) = crate::hub::tests::pipe_pair()?;
+        rig.hub.attach_helper(service_end);
+        let code = rig.hub.with_pairing(PairingManager::create_pairing_code)?;
+        let dir = tempfile::tempdir().map_err(desk_error::DeskError::Io)?;
+        let mut trust = TrustStore::open(&dir.path().join("trust.json"))?;
+        let mut session = rig.stalled_client()?;
+        session.authenticate_as_client(&DeviceIdentity::generate()?, &mut trust, Some(&code))?;
+        let text = |t: &str| Message::Clipboard(ClipboardMessage::Text(t.to_string()));
+        session.send(&Message::ViewerJoin)?;
+        session.send(&Message::Clipboard(ClipboardMessage::Share(true)))?;
+        session.send(&text("from the panel"))?;
+
+        let wanted = IpcMessage::Wire(text("from the panel"));
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < until, "the text never reached the helper");
+            if helper.recv_timeout(Duration::from_millis(100))? == Some(wanted.clone()) {
+                break;
+            }
+        }
+        rig.hub
+            .on_user_helper_message(IpcMessage::Wire(text("from the PC")));
+        loop {
+            assert!(Instant::now() < until, "the text never reached the panel");
+            if session.recv_timeout(Duration::from_millis(100))? == Some(text("from the PC")) {
+                break;
+            }
+        }
         Ok(())
     }
 

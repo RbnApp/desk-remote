@@ -4,6 +4,7 @@
 //! Usage: watch_probe --host 100.x.y.z --data-dir D [--seconds 20]
 //! `D` must hold a copy of `panel_identity.key` and `trusted_hosts.dat`.
 
+// A command line diagnostic tool: its output is the point.
 #![allow(clippy::print_stdout)]
 
 use desk_crypto::{DeviceIdentity, TrustStore};

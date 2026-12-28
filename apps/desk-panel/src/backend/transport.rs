@@ -6,11 +6,12 @@ use super::{
     Backend, Candidate, EventSink, InputEvent, PairError, PcInfo, PcStatus, SessionEvent,
     ViewerSession,
 };
+use desk_clipboard::{SystemClipboard, Watcher};
 use desk_config::PairedPc;
 use desk_crypto::{DeviceIdentity, TrustStore};
 use desk_error::{DeskError, DeskResult};
 use desk_paths::DeskPaths;
-use desk_protocol::{Message, NoticeKind};
+use desk_protocol::{Capability, ClipboardMessage, Message, NoticeKind};
 use desk_transport::{
     is_this_pc, primary_local_ip, LanBrowser, PeerTarget, Session, SessionReader, SessionWriter,
     DEFAULT_PORT,
@@ -31,6 +32,8 @@ const PAIR_CONNECT: Duration = Duration::from_secs(4);
 /// Silence longer than this on a live session means the link is gone (pings answer every second).
 const SESSION_IDLE: Duration = Duration::from_secs(8);
 const PING_EVERY: Duration = Duration::from_secs(1);
+/// How often the local clipboard is checked while it is shared.
+const CLIPBOARD_EVERY: Duration = Duration::from_millis(250);
 /// A probe slower than this is shown as a warning.
 const SLOW_MS: u32 = 200;
 /// Fallback when the host sends a codec name the browser cannot use and the SPS is missing.
@@ -450,6 +453,7 @@ impl Backend for TransportBackend {
             .set_timeout(Some(SESSION_IDLE))
             .map_err(|_| PairError::Network)?;
         let (reader, mut writer) = session.split().map_err(|_| PairError::Network)?;
+        let clipboard_supported = writer.peer_capabilities().has(Capability::Clipboard);
         writer
             .send(&Message::ViewerJoin)
             .and_then(|()| writer.send(&Message::RequestKeyframe))
@@ -467,6 +471,14 @@ impl Backend for TransportBackend {
             stop: AtomicBool::new(false),
             active: AtomicBool::new(true),
             keys: Mutex::new(InputTranslator::default()),
+            clipboard: Mutex::new(Clip {
+                watcher: Watcher::new(SystemClipboard),
+                supported: clipboard_supported,
+                wanted: false,
+                announced: false,
+                host_view_only: false,
+                sink: Arc::clone(&sink),
+            }),
         });
         let spawned = spawn_reader(
             reader,
@@ -476,7 +488,8 @@ impl Backend for TransportBackend {
             pc.id.clone(),
             token,
         )
-        .and_then(|()| spawn_pinger(&live));
+        .and_then(|()| spawn_pinger(&live))
+        .and_then(|()| spawn_clipboard(&live));
         if spawned.is_err() {
             live.shutdown();
             return Err(PairError::Network);
@@ -492,6 +505,26 @@ struct Live {
     /// The video is wanted (`false` while the tab is in the background).
     active: AtomicBool,
     keys: Mutex<InputTranslator>,
+    clipboard: Mutex<Clip>,
+}
+
+/// Clipboard sharing state of one session.
+struct Clip {
+    watcher: Watcher<SystemClipboard>,
+    /// The host understands clipboard messages (older agents do not).
+    supported: bool,
+    /// The UI asks for sharing: setting on, control on, this tab in focus.
+    wanted: bool,
+    /// What the host was last told.
+    announced: bool,
+    host_view_only: bool,
+    sink: EventSink,
+}
+
+impl Clip {
+    fn open(&self, active: bool) -> bool {
+        self.supported && self.wanted && active && !self.host_view_only
+    }
 }
 
 impl Live {
@@ -502,6 +535,43 @@ impl Live {
         if let Err(e) = lock(&self.writer).send(msg) {
             tracing::debug!(error = %e, "session write failed");
             self.shutdown();
+        }
+    }
+
+    /// Tells the host when sharing starts or stops, and sends newly copied text meanwhile.
+    fn sync_clipboard(&self) {
+        let mut clip = lock(&self.clipboard);
+        let open = clip.open(self.active.load(Ordering::Relaxed));
+        if open != clip.announced {
+            clip.announced = open;
+            self.send(&Message::Clipboard(ClipboardMessage::Share(open)));
+        }
+        if !open {
+            return;
+        }
+        match clip.watcher.poll() {
+            Some(ClipboardMessage::TooLarge) => (clip.sink)(SessionEvent::Notice {
+                kind: "clipboard_too_large",
+            }),
+            Some(message) => self.send(&Message::Clipboard(message)),
+            None => {}
+        }
+    }
+
+    /// Text from the host, applied only while this session shares its clipboard.
+    fn receive_clipboard(&self, message: ClipboardMessage) {
+        let mut clip = lock(&self.clipboard);
+        if !clip.open(self.active.load(Ordering::Relaxed)) {
+            return;
+        }
+        match message {
+            ClipboardMessage::Text(text) => {
+                clip.watcher.apply(&text);
+            }
+            ClipboardMessage::TooLarge => (clip.sink)(SessionEvent::Notice {
+                kind: "clipboard_too_large_remote",
+            }),
+            ClipboardMessage::Share(_) => {}
         }
     }
 
@@ -517,6 +587,8 @@ impl ViewerSession for Handle {
     fn send_input(&self, event: &InputEvent) {
         let payload = lock(&self.0.keys).translate(event);
         if let Some(payload) = payload {
+            // Text copied a moment ago must arrive before the paste keystroke that follows it.
+            self.0.sync_clipboard();
             self.0.send(&Message::InputEvent(payload));
         }
     }
@@ -528,15 +600,23 @@ impl ViewerSession for Handle {
     /// The host stops capturing and encoding when its last viewer leaves, so a paused tab
     /// costs no bandwidth; joining again makes it send the config and a keyframe.
     fn set_active(&self, active: bool) {
-        if self.0.active.swap(active, Ordering::Relaxed) == active {
+        if self.0.active.load(Ordering::Relaxed) == active {
             return;
         }
         if active {
             self.0.send(&Message::ViewerJoin);
             self.0.send(&Message::RequestKeyframe);
+            self.0.active.store(true, Ordering::Relaxed);
         } else {
+            self.0.active.store(false, Ordering::Relaxed);
+            self.0.sync_clipboard();
             self.0.send(&Message::ViewerLeave);
         }
+    }
+
+    fn set_clipboard(&self, on: bool) {
+        lock(&self.0.clipboard).wanted = on;
+        self.0.sync_clipboard();
     }
 
     fn is_open(&self) -> bool {
@@ -560,6 +640,20 @@ fn spawn_pinger(live: &Arc<Live>) -> DeskResult<()> {
                 while Instant::now() < until && !live.stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
+            }
+        })
+        .map(|_| ())
+        .map_err(DeskError::Io)
+}
+
+fn spawn_clipboard(live: &Arc<Live>) -> DeskResult<()> {
+    let live = Arc::clone(live);
+    std::thread::Builder::new()
+        .name("viewer-clipboard".to_string())
+        .spawn(move || {
+            while !live.stop.load(Ordering::Relaxed) {
+                live.sync_clipboard();
+                std::thread::sleep(CLIPBOARD_EVERY);
             }
         })
         .map(|_| ())
@@ -590,9 +684,15 @@ fn spawn_reader(
                     // The PC probes the link behind its video frames; echoing lets it
                     // match the picture quality to the speed of the line.
                     Ok(Message::Ping { ts }) => live.send(&Message::Pong { ts }),
-                    Ok(Message::Notice { kind }) => sink(SessionEvent::Notice {
-                        kind: notice_code(kind),
-                    }),
+                    Ok(Message::Notice { kind }) => {
+                        if matches!(kind, NoticeKind::ViewOnlyOn | NoticeKind::ViewOnlyOff) {
+                            lock(&live.clipboard).host_view_only = kind == NoticeKind::ViewOnlyOn;
+                        }
+                        sink(SessionEvent::Notice {
+                            kind: notice_code(kind),
+                        });
+                    }
+                    Ok(Message::Clipboard(message)) => live.receive_clipboard(message),
                     Ok(Message::Status { online, .. }) => {
                         sink(SessionEvent::Status { online });
                     }
